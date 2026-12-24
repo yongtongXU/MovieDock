@@ -1,0 +1,9 @@
+{
+  "ssh": "",
+  "archive": "",
+  "mount": "",
+  "fnos_alias": "",
+  "fnos_cli": "/opt/homebrew/bin/fnos-cli",
+  "fnos_profile": "default",
+  "fnos_use_saved_http": false
+}
