@@ -1,0 +1,13 @@
+.build/
+.DS_Store
+._*
+__pycache__/
+*.py[cod]
+.ruff_cache/
+config.json
+*.log
+*.zip
+*.app/
+*.bundle/
+.env*
+*.sqlite*
