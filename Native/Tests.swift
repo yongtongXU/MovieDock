@@ -12,7 +12,10 @@ import SwiftUI
             }
             try await exercise(w, delegate.window)
             w.media.stop()
-            print("PASS MovieDock " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
+            let info = Bundle.main.infoDictionary
+            let version = info?["CFBundleShortVersionString"] as? String ?? ""
+            let build = info?["CFBundleVersion"] as? String ?? ""
+            print("PASS MovieDock \(version) (\(build))")
             try? fm.removeItem(at: runDir)
             exit(0)
         } catch {
