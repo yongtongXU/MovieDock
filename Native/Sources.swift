@@ -7,7 +7,7 @@ let family = [
 ]
 let sites =
     [
-        allSites, "7mmtv", "JavMenu", "JVID", "madouqu.com", "madou.club", "JAV Database", "DMM 封面",
+        allSites, MissAV.name, "7mmtv", "JavMenu", "JVID", "madouqu.com", "madou.club", "JAV Database", "DMM 封面",
         "IdeaPocket", "S1", "HEYZO", "Tokyo-Hot", "Caribbeancom", "FC2",
     ] + family.keys.sorted()
 let siteHosts =
@@ -24,9 +24,12 @@ func allowed(_ text: String, _ image: Bool) -> Bool {
     guard let u = URL(string: text), let host = u.host?.lowercased(), u.scheme == "https", u.user == nil,
         u.password == nil, u.port == nil || u.port == 443, !text.has(#"[\s\\\x00-\x1f{}]"#)
     else { return false }
+    if MissAV.page(text) { return true }
+    if image && ["fourhoi.com","www.fourhoi.com"].contains(host) { return true }
     return (image ? imageHosts : siteHosts).contains { host == $0 || host.hasSuffix("." + $0) }
 }
 func fetch(_ link: String, _ image: Bool, _ token: Token) throws -> Data {
+    if !image && MissAV.page(link) { return try MissAV.loadPage(link, token) }
     var url = link
     for _ in 0..<4 {
         try check(allowed(url, image), "不支持的域名")
@@ -40,6 +43,7 @@ func fetch(_ link: String, _ image: Bool, _ token: Token) throws -> Data {
         guard let sep = result.lastIndex(of: 10) else { throw Failure("无响应") }
         let parts = Data(result[(sep + 1)...]).string.components(separatedBy: "\t")
         if parts[0].hasPrefix("3"), parts.count == 2 {
+            if !image && MissAV.page(parts[1]) { throw Failure("不允许转到 MissAV 登录会话") }
             url = parts[1]
             continue
         }
@@ -145,6 +149,7 @@ struct Search {
                 }
             }
         }
+        if ["日本", "国产", "FC2"].contains(group) { list.append(MissAV.name) }
         providers = list.filter { site == allSites || site == $0 }
         try check(!providers.isEmpty, "该站点不适用于所选片库或查询方式")
         self.group = group
@@ -183,6 +188,7 @@ struct Search {
             return [h]
         }
         switch site {
+        case MissAV.name: return try missLookup(token, load)
         case "DMM 封面":
             let u = "https://pics.dmm.co.jp/mono/movie/adult/" + slug + "/" + slug + "pl.jpg"
             return [hit(u, "", [u])]
@@ -341,15 +347,18 @@ struct Search {
         return hits
     }
     func results(_ site: String, _ token: Token) throws -> [Hit] {
-        var hits = try lookup(site, token)
-        for i in hits.indices {
+        try withPictures(lookup(site, token), token)
+    }
+    func withPictures(_ source: [Hit], _ token: Token, load: (String, Bool, Token) throws -> Data = fetch) throws -> [Hit] {
+        var hits = source
+        for i in hits.indices where hits[i].art == nil {
             for url in hits[i].images
             where allowed(url, true)
                 && !url.has(
                     #"(?i)/logo|placeholder|no_preview|/social\.|/preview/|/screenshots/|/sample_video"#)
             {
                 try token.test()
-                if let pic = try? Picture.temporary(fetch(url, true, token), remote: true) {
+                if let pic = try? Picture.temporary(load(url, true, token), remote: true) {
                     hits[i].art = pic
                     break
                 }

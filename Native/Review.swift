@@ -17,6 +17,45 @@ final class Review: ObservableObject, Identifiable {
     @Published var done = Set<UUID>()
     @Published var site: String
     @Published var progress = ""
+    @Published var browser: MissAVBrowser?
+    typealias Request = (UUID, Search)
+    @Published var pendingMissAV = [Request]()
+    @Published var clearing = false
+    @MainActor func clearMissAV() {
+        guard !busy, browser == nil, !clearing,
+              notice("清除 MissAV 登录状态？", "会移除 MovieDock 内的 MissAV 网站数据。Safari、其他站点及影片资料不受影响。",
+                     action: "清除", cancel: "取消") else { return }
+        clearing = true
+        Task { @MainActor in
+            await MissAVSession.clear()
+            clearing = false
+            progress = "已清除 MovieDock 的 MissAV 网站数据"
+        }
+    }
+    @MainActor func verifyMissAV() {
+        guard !busy, !clearing, let first = pendingMissAV.first else { return }
+        browser = MissAVBrowser(first.1, resume: { [weak self] in
+            guard let self else { return }
+            self.browser = nil
+            self.resumeMissAV()
+        }) { _ in }
+    }
+    @MainActor func openMissAV() {
+        guard !busy, !clearing else { return }
+        let q = try? Search(term, group, row.studio, keyword, MissAV.name)
+        let key = row.id
+        browser = MissAVBrowser(q) { [weak self] candidate in
+            guard let self, self.row.id == key else { return }
+            self.browser = nil
+            self.pendingMissAV.removeAll { $0.0 == key }
+            self.results[key, default: []].removeAll { $0.site == MissAV.name && $0.link == candidate.link }
+            self.results[key, default: []].insert(candidate, at: 0)
+            self.select(candidate)
+            self.messages[key, default: []].removeAll { $0.hasPrefix(MissAV.name + " ") }
+            self.messages[key, default: []].append("MissAV 已读取网页资料")
+            self.progress = "请核对候选资料与配图"
+        }
+    }
     var token = Token()
     init(_ store: Workspace, _ ids: [UUID]) {
         self.store = store
@@ -59,7 +98,7 @@ final class Review: ObservableObject, Identifiable {
         select(nil)
     }
     func search(_ batch: Bool) {
-        guard !busy else { return }
+        guard !busy, !clearing else { return }
         var jobs = [(UUID, Search)]()
         for key in batch ? ids : [row.id] {
             guard let f = store.rows.first(where: { $0.id == key }),
@@ -83,19 +122,39 @@ final class Review: ObservableObject, Identifiable {
             return
         }
         if batch
-            && !notice("搜索 \(jobs.count) 个番号？", "仅发送番号到所选的适用站点，结果逐部确认，不自动写入。", action: "开始搜索", cancel: "取消")
+            && !notice("搜索 \(jobs.count) 个番号？", "按番号查询，MissAV 会复用应用内登录状态。结果逐部确认，不自动写入。", action: "开始搜索", cancel: "取消")
         {
             return
         }
+        runQueries(jobs)
+    }
+    typealias Lookup = @Sendable (Search, String, Token) throws -> [Hit]
+    static let lookup: Lookup = { try $0.results($1, $2) }
+    func resumeMissAV(using lookup: @escaping Lookup = Review.lookup) {
+        guard !busy, !clearing else { return }
+        let jobs = pendingMissAV.filter { id, _ in
+            !done.contains(id) && store.rows.contains { $0.id == id && $0.canChange }
+        }
+        pendingMissAV = []
+        guard !jobs.isEmpty else { progress = "没有待继续的查询"; return }
+        runQueries(jobs, resume: true, using: lookup)
+    }
+    func runQueries(_ requests: [Request], resume: Bool = false, using lookup: @escaping Lookup = Review.lookup) {
         let t = Token()
         token = t
         busy = true
-        for (id, _) in jobs {
-            results[id] = []
-            messages[id] = []
+        let active = Set(requests.map { $0.0 })
+        pendingMissAV.removeAll { active.contains($0.0) }
+        for (id, _) in requests {
+            if resume {
+                messages[id, default: []].removeAll { $0.hasPrefix(MissAV.name + " ") }
+            } else {
+                results[id] = []
+                messages[id] = []
+            }
         }
-        select(nil)
-        let requests = jobs
+        if !resume && active.contains(row.id) { select(nil) }
+        let blocked = Token(), limited = Token()
         DispatchQueue.global(qos: .utility).async {
             for (n, pair) in requests.enumerated() {
                 if t.stopped { return }
@@ -105,10 +164,24 @@ final class Review: ObservableObject, Identifiable {
                 }
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 4
-                for name in query.providers {
+                let providers = resume ? [MissAV.name] : query.providers
+                for name in providers {
+                    if name == MissAV.name && (blocked.stopped || limited.stopped) {
+                        DispatchQueue.main.async {
+                            guard !t.stopped else { return }
+                            if blocked.stopped { self.pendingMissAV.append(pair) }
+                            let reason = blocked.stopped ? MissAV.blocked : MissAV.limited
+                            self.messages[id, default: []].append("MissAV " + reason)
+                        }
+                        continue
+                    }
                     queue.addOperation {
                         if t.stopped { return }
-                        let res = Result { try query.results(name, t) }
+                        let res = Result { try lookup(query, name, t) }
+                        if name == MissAV.name, case let .failure(error) = res {
+                            if error.localizedDescription == MissAV.blocked { blocked.cancel() }
+                            if error.localizedDescription == MissAV.limited { limited.cancel() }
+                        }
                         DispatchQueue.main.async {
                             guard !t.stopped else { return }
                             let status: String
@@ -117,19 +190,27 @@ final class Review: ObservableObject, Identifiable {
                                 self.results[id, default: []] += hits
                                 status = "\(hits.count) 条"
                                 if id == self.row.id && self.picked == nil { self.select(hits.first) }
-                            case .failure(let e): status = e.localizedDescription
+                            case .failure(let e):
+                                status = e.localizedDescription
+                                if name == MissAV.name && status == MissAV.blocked {
+                                    self.pendingMissAV.append(pair)
+                                }
                             }
                             self.messages[id, default: []].append(name + " " + status)
                         }
                     }
                 }
                 queue.waitUntilAllOperationsAreFinished()
-                if n + 1 < requests.count { Thread.sleep(forTimeInterval: 0.75) }
+                if n + 1 < requests.count && !((blocked.stopped || limited.stopped) && providers == [MissAV.name]) {
+                    Thread.sleep(forTimeInterval: 0.75)
+                }
             }
             DispatchQueue.main.async {
                 if !t.stopped {
                     self.busy = false
-                    self.progress = "查询完成"
+                    if !self.pendingMissAV.isEmpty { self.progress = "MissAV 等待验证" }
+                    else if limited.stopped { self.progress = MissAV.limited }
+                    else { self.progress = "查询完成" }
                 }
             }
         }
@@ -179,6 +260,7 @@ final class Review: ObservableObject, Identifiable {
                 store.replace(r)
                 store.message = "已应用到预览，尚未整理"
             }
+            pendingMissAV.removeAll { $0.0 == r.id }
             done.insert(r.id)
             store.focus = r.id
             if index + 1 < ids.count { load(index + 1) } else { store.review = nil }
@@ -227,11 +309,17 @@ struct ReviewSheet: View {
                 }
                 Button("搜索候选") { vm.search(false) }.buttonStyle(.borderedProminent)
                 if vm.ids.count > 1 { Button("批量搜索") { vm.search(true) } }
-            }.disabled(vm.busy)
+            }.disabled(vm.busy || vm.clearing)
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading) {
                     HStack {
                         Text("候选资料").font(.headline)
+                        if vm.site == MissAV.name || vm.site == allSites {
+                            Button("MissAV 登录与取资料") { vm.openMissAV() }
+                                .disabled(vm.busy || vm.clearing).help("在应用内验证或登录，也可读取网页资料")
+                            Button("清除登录状态") { vm.clearMissAV() }
+                                .disabled(vm.busy || vm.clearing).help("清除 MovieDock 中的 MissAV 网站数据")
+                        }
                         Spacer()
                         Text("\(vm.hits.count) 条").foregroundStyle(.secondary)
                     }
@@ -305,7 +393,11 @@ struct ReviewSheet: View {
                     ProgressView().controlSize(.small)
                     Button("停止搜索") { vm.stop() }
                 }
-                Text(vm.progress.isEmpty ? "仅发送查询框中的番号或关键词，不上传本机图片和影片。" : vm.progress).foregroundStyle(
+                if !vm.busy && !vm.pendingMissAV.isEmpty {
+                    Button("验证并继续（\(vm.pendingMissAV.count)）") { vm.verifyMissAV() }
+                        .disabled(vm.clearing).buttonStyle(.borderedProminent)
+                }
+                Text(vm.progress.isEmpty ? "搜索仅使用番号或关键词，不上传本机图片或影片。" : vm.progress).foregroundStyle(
                     .secondary)
                 Spacer()
                 Text("已处理 \(vm.done.count) 部")
@@ -313,7 +405,9 @@ struct ReviewSheet: View {
                     .borderedProminent
                 ).controlSize(.large)
             }
-        }.padding(20).frame(minWidth: 980, idealWidth: 1060, minHeight: 615, idealHeight: 670).onDisappear {
+        }.padding(20).frame(minWidth: 980, idealWidth: 1060, minHeight: 615, idealHeight: 670)
+        .sheet(item: $vm.browser) { session in MissAVSheet(session: session) }
+        .onDisappear {
             vm.stop()
             vm.store.sync()
         }

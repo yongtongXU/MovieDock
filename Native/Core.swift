@@ -156,7 +156,7 @@ func tool(_ name: String) -> URL {
         $0.exists
     }) ?? bundled
 }
-final class Token {
+final class Token: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     var stopped: Bool { lock.withLock { ended } }

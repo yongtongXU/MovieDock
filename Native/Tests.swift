@@ -1,3 +1,4 @@
+import WebKit
 import AVFoundation
 import SwiftUI
 
@@ -105,7 +106,7 @@ import SwiftUI
         Data("<title>FC2-PPV-123456 测试片 | 本机</title>販売日 2022/03/04".utf8)
     }
     try check(hits.first?.title == "测试片" && hits.first?.date == "2022-03-04", "FC2 解析")
-    try check(try Search("010520_955", "日本", "", false, allSites).providers.count == 4, "片商候选")
+    try check(try Search("010520_955", "日本", "", false, allSites).providers.count == 5, "片商候选")
     let markers = try Search("MD-0080-2", "国产", "麻豆传媒", false, allSites)
     let seven = try markers.lookup("7mmtv", t) { u, _, _ in
         Data(
@@ -142,6 +143,7 @@ import SwiftUI
     try check(system.width == 1920 && system.height == 1080 && system.vc == "h264" &&
         abs(system.seconds - 13) < 0.1 && !nasReady, "系统媒体探测或配置隔离失败")
     print("System-only H.264 probe and private configuration isolation OK")
+    try await testMissAV(cover)
     for i in 0..<30 {
         let k = ["FC2-45678", "IPZZ-310", "HEYZO-0341", "MD-0080-2", "SONE-332", "Caribbeancom 071522-002"][
             i % 6]
@@ -213,9 +215,50 @@ import SwiftUI
     guard let pic = captured else { throw Failure("空截图") }
     try check(pic.width == 1920 && pic.height == 1080 && pic.hash != row.picture?.hash, "原尺寸截图")
     w.media.stop()
+    // A challenge on film #2 must preserve film #1 and all other providers.
+    let sample = Array(w.rows.prefix(3))
+    let batchReview = Review(w, sample.map(\.id))
+    let jobs = try sample.map { ($0.id, try Search($0.code, $0.group, $0.studio, false, allSites)) }
+    let firstKey = jobs[0].1.key, blockedKey = jobs[1].1.key
+    batchReview.runQueries(jobs) { query, site, _ in
+        if site == MissAV.name && query.key == blockedKey { throw Failure(MissAV.blocked) }
+        if site == MissAV.name || site == query.providers.first {
+            return [Hit(site: site, code: query.key, studio: query.studio, title: "保留", link: "")]
+        }
+        return []
+    }
+    try await wait("MissAV 暂停") { !batchReview.busy }
+    try check(batchReview.pendingMissAV.map { $0.0 } == Array(sample.dropFirst().map(\.id)), "MissAV 待验证队列")
+    let idsBefore = batchReview.results.mapValues { $0.map(\.id) }
+    try check(sample.map { idsBefore[$0.id]?.count } == [2, 1, 1], "MissAV 暂停时保留其他站点")
+    if let path = ProcessInfo.processInfo.environment["MOVIEDOCK_REPORT"] {
+        batchReview.site = MissAV.name
+        batchReview.load(1)
+        w.review = batchReview
+        try await delay(400)
+        if let v = window.attachedSheet?.contentView, let image = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: image)
+            try image.representation(using: .png, properties: [:])?.write(to: path.url.file("resume.png"))
+        }
+    }
+    batchReview.resumeMissAV { query, site, _ in
+        try check(query.key != firstKey && site == MissAV.name, "不重复请求")
+        return [Hit(site: site, code: query.key, studio: query.studio, title: "继续", link: "")]
+    }
+    try await wait("MissAV 继续") { !batchReview.busy }
+    try check(batchReview.pendingMissAV.isEmpty && sample.allSatisfy {
+        guard let before = idsBefore[$0.id], let after = batchReview.results[$0.id] else { return false }
+        return after.count == 2 && after.map(\.id).starts(with: before)
+    }, "MissAV 续查覆盖已有结果")
+    if w.review === batchReview {
+        w.review = nil
+        try await delay(400)
+    }
+    print("MissAV batch pause, resume, preservation of selected results OK")
     let preview = Review(w, [row.id])
+    preview.site = MissAV.name
     w.review = preview
-    let hit = Hit(site: "FC2", code: row.code, studio: "FC2", title: "本机测试影片", link: "", art: pic)
+    let hit = Hit(site: MissAV.name, code: row.code, studio: "FC2", title: "本机测试影片", link: "", art: pic)
     preview.results[row.id] = [hit]
     preview.select(hit)
     try await delay(300)
@@ -609,4 +652,112 @@ private func testSSHCredentials() throws {
     store.reset(.done)
     try check(store.actorFilter == ["演员丙"] && store.selection.count == 7, "选项隔离错误")
     print("Actors: multiple, unique, exact, search, unknown, shelves, studios, batch and edits OK")
+}
+
+@MainActor private func testMissAV(_ cover: URL) async throws {
+    let t = Token()
+    let direct = try Search("SSNI-001", "日本", "S1", false, MissAV.name)
+    let url = "https://missav.ws/cn/ssni-001", art = "https://fourhoi.com/ssni-001/cover.jpg"
+    let detail = """
+        <html><head><meta property="og:url" content="\(url)">
+        <meta content="\(art)" property="og:image"></head>
+        <body><h1>SSNI-001 海边 &amp; 假日</h1>
+        <div><span>发行日期：</span><time>2022/04/05</time></div>
+        <div><span>番号:</span><span>SSNI-001</span></div>
+        <a href="/cn/actresses/a">甲</a><a href="/cn/actresses/b">乙</a>
+        <a href="/cn/actresses/a">甲</a><h2>推荐</h2><a href="/cn/actresses/c">丙</a></body></html>
+        """
+    let hits = try direct.lookup(MissAV.name, t) { address, image, _ in
+        try check(address == url && !image, "MissAV 详情链接")
+        return Data(detail.utf8)
+    }
+    try check(hits.count == 1 && hits[0].title == "海边 & 假日" && hits[0].actor == "甲、乙"
+              && hits[0].date == "2022-04-05" && hits[0].images == [art] && hits[0].studio == "S1", "MissAV 资料解析")
+    let raw = try cover.bytes()
+    let result = try direct.withPictures(hits, t) { link, image, _ in
+        try check(link == art && image, "MissAV 配图地址")
+        return raw
+    }
+    try check(result.first?.art?.hash == raw.digest, "MissAV 保留完整配图")
+    try check(try direct.missDetail(detail, url: url+"2") == nil, "MissAV 相近番号")
+    try check(try direct.missDetail(detail.replacingOccurrences(of: "SSNI-001 海", with: "SSNI-002 海"), url: url) == nil, "MissAV 错误标题")
+    try check(try direct.missDetail(detail.replacingOccurrences(of: ">SSNI-001</span>", with: ">SSNI-002</span>"), url: url) == nil, "MissAV 冲突番号")
+    try check(try direct.missDetail(detail.replacingOccurrences(of: art, with: "https://fourhoi.com/ssni-002/cover.jpg"), url: url)?.images == [], "MissAV 错图")
+    try check(!MissAV.page("https://missav.ws@other.test/") && !allowed("https://missav.ws.evil.test/",false)
+              && !allowed(art,false) && !MissAV.page("http://missav.ws/") && !MissAV.page("file:///tmp/x"),"MissAV 网址限制")
+    let keyword = try Search("海边", "日本", "", true, MissAV.name)
+    let results = try keyword.lookup(MissAV.name,t) { link, _, _ in
+        if link.contains("/search/") {
+            return Data("<a href='https://example.org/cn/ssni-001'>海边</a><a href='/cn/ssni-001?ref=a'>SSNI-001 海边</a>".utf8)
+        }
+        try check(link == url, "MissAV 搜索结果来源")
+        return Data(detail.utf8)
+    }
+    try check(results.count == 1 && results.first?.code == "SSNI-001", "MissAV 片名匹配")
+    let other = try Search("ABC-129", "日本", "", false, MissAV.name)
+    let brand = try other.missDetail("<h1>ABC-129 测试</h1><a href='/cn/makers/1'>S1 NO.1 STYLE</a>",url:other.missDirect)
+    try check(brand?.studio == "S1", "MissAV 片商")
+    try check(try other.missDetail("<h1>ABC-129-2 测试</h1>",url:other.missDirect) == nil, "MissAV 不混入其他分集")
+    let fc = try Search("FC2-123456", "FC2", "FC2", false, MissAV.name)
+    let ld = """
+       <script type="application/ld+json">{"@type":"VideoObject","name":"FC2-PPV-123456 测试影片","actor":[{"name":"测试演员"}],"datePublished":"2020-01-02"}</script>
+       """
+    let fcHit = try fc.missDetail(ld, url: fc.missDirect)
+    try check(fcHit?.actor == "测试演员" && fcHit?.title == "测试影片" && fcHit?.date == "2020-01-02", "MissAV FC2 结构化资料")
+    let md = try Search("MD-0080-2","国产","麻豆传媒",false,allSites)
+    try check(md.providers.contains(MissAV.name) && fc.providers == [MissAV.name], "MissAV 片库适用范围")
+    try check(try md.missDetail("<h1>MD-0080-2 测试二</h1>", url: md.missDirect)?.code == md.key, "MissAV 分集")
+    try check(try md.missDetail("<h1>MD-0080-3 测试三</h1>", url: md.missDirect) == nil, "MissAV 错集")
+    do {
+        _ = try direct.lookup(MissAV.name,t) { _,_,_ in Data("<title>Just a moment...</title>".utf8) }
+        throw Failure("MissAV 未拦截验证页")
+    } catch let error as Failure where error.text == MissAV.blocked {}
+    let local = try MissAV.savedPage(Data(detail.utf8), archive: false)
+    try check(local.0 == url && local.2.isEmpty, "MissAV HTML")
+    let saved: Map = ["WebMainResource":["WebResourceURL":url, "WebResourceData":Data(detail.utf8)] as Map,
+        "WebSubresources":[["WebResourceURL":art,"WebResourceData":raw] as Map]]
+    let data = try PropertyListSerialization.data(fromPropertyList:saved,format:.binary,options:0)
+    let offline = try MissAV.savedPage(data, archive:true)
+    try check(offline.0 == url && offline.2[art] == raw, "MissAV Safari 网页归档")
+    // Exercise the WebKit reader with a local HTML string, without an external request.
+    var imported: Hit?
+    let panel = MissAVBrowser(direct) { imported = $0 }
+    defer { panel.stop() }
+    panel.browser.loadHTMLString("<html><body><h1>SSNI-001 网页测试</h1></body></html>", baseURL: URL(string:url))
+    let end = Date().addingTimeInterval(12)
+    while panel.browser.isLoading && Date() < end { try await Task.sleep(nanoseconds:50_000_000) }
+    panel.read()
+    while panel.reading && Date() < end { try await Task.sleep(nanoseconds:50_000_000) }
+    try check(imported?.title == "网页测试", "MissAV WebKit 读取 " + panel.message)
+    try check(!MissAVSession.store.isPersistent && panel.browser.configuration.websiteDataStore === MissAVSession.store,
+              "自测不能访问正式会话")
+    let jar = panel.browser.configuration.websiteDataStore.httpCookieStore
+    guard let marker = HTTPCookie(properties: [.name:"MovieDockTest", .value:"sample", .domain:"test.invalid",
+             .path:"/", .expires:Date().addingTimeInterval(120)]) else { throw Failure("会话测试准备") }
+    await jar.setCookie(marker)
+    let otherJar = MissAVSession.configuration().websiteDataStore.httpCookieStore
+    try check(await otherJar.allCookies().contains { $0.name == "MovieDockTest" }, "网页与批量会话未共享")
+    await MissAVSession.clear()
+    try check(await jar.allCookies().isEmpty, "清除登录状态失败")
+    let pageURL = URL(string:url)!
+    try check(MissAV.pageError(403, pageURL, challenge:false)?.text == MissAV.blocked &&
+              MissAV.pageError(503, pageURL, challenge:true)?.text == MissAV.blocked &&
+              MissAV.pageError(429, pageURL, challenge:false)?.text == MissAV.limited &&
+              MissAV.pageError(200, URL(string:MissAV.base+"login")!, challenge:false)?.text == MissAV.blocked &&
+              MissAV.pageError(404, pageURL, challenge:false)?.text == "未收录", "MissAV 验证状态")
+    try await Task.detached {
+        let page = try MissAV.loadPage(url, t, fixture: detail)
+        let auto = try direct.missDetail(page.string, url:url)
+        try check(auto?.actor == "甲、乙" && auto?.images == [art], "后台 WebKit 元数据")
+        let test = try MissAV.loadPage(url, t, fixture:"<html><body><form id='challenge-form'></form></body></html>")
+        try check(MissAV.challenge(test.string), "后台 WebKit 验证识别")
+        let cancelled = Token()
+        cancelled.cancel()
+        do {
+            _ = try MissAV.loadPage(url, cancelled, fixture:detail)
+            throw Failure("应当取消")
+        } catch is CancellationError {}
+    }.value
+    print("MissAV shared session, clear, background WebKit, verification, cancellation OK")
+    print("MissAV search, details, conflicts, verification, cover, HTML, Safari archive and WebKit OK")
 }
