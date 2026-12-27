@@ -18,6 +18,10 @@ final class Review: ObservableObject, Identifiable {
     @Published var site: String
     @Published var progress = ""
     @Published var batchMode = false
+    @Published var manual: Film?
+    var manualOnly = false
+    @Published var pendingOnly = false
+    var manuallyChecked = Set<UUID>()
     @Published var batchRows = [BatchRow]()
     @Published var excluded = Set<UUID>()
     @Published var currentQuery: UUID?
@@ -297,7 +301,8 @@ struct ReviewSheet: View {
     @ObservedObject var vm: Review
     var body: some View {
         VStack(spacing: 0) {
-            if vm.batchMode { BatchScrapeView(vm: vm) }
+            if let film = vm.manual { ManualReviewView(vm: vm, draft: film).id(film.id) }
+            else if vm.batchMode { BatchScrapeView(vm: vm) }
             else { single }
         }.padding(20).frame(minWidth: 980, idealWidth: 1060, minHeight: 615, idealHeight: 670)
         .background(canvas)
@@ -315,6 +320,7 @@ struct ReviewSheet: View {
                         .disabled(vm.busy || vm.clearing)
                 }
                 Label("刮削匹配", systemImage: "rectangle.stack.badge.magnifyingglass").font(.title2.bold())
+                Button("手动核对…") { vm.manual = vm.row }.disabled(vm.busy || vm.clearing)
                 Spacer()
                 Text("\(vm.index+1) / \(vm.ids.count)").foregroundStyle(.secondary).monospacedDigit()
                 Button("上一部") { vm.load(vm.index - 1) }.disabled(vm.index == 0)

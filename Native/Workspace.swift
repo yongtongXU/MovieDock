@@ -294,16 +294,20 @@ final class Workspace: ObservableObject {
                 if field == \.studio && (!self.studioFilter.isEmpty || !self.actorFilter.isEmpty) { self.sync() }
             })
     }
-    func choose() {
-        guard let row = selected, row.canChange, !busy else { return }
+    func choosePicture(for row: Film) -> Picture? {
+        guard row.canChange, !busy else { return nil }
         let p = NSOpenPanel()
         p.directoryURL = row.file.parent
         p.allowedContentTypes = [.jpeg, .png, .webP]
         if p.runModal() == .OK, let u = p.url {
-            do { _ = try artwork(row, Picture.temporary(u.bytes())) } catch {
-                warn(error.localizedDescription)
-            }
+            do { return try Picture.temporary(u.bytes()) }
+            catch { warn(error.localizedDescription) }
         }
+        return nil
+    }
+    func choose() {
+        guard let row = selected, let pic = choosePicture(for: row) else { return }
+        do { _ = try artwork(row, pic) } catch { warn(error.localizedDescription) }
     }
     func shot() {
         guard let row = selected, row.canChange, !busy, media.active else { return }
@@ -353,6 +357,15 @@ final class Workspace: ObservableObject {
         replace(row)
         sync()
         return true
+    }
+    func reviewManually(_ film: Film) {
+        guard !busy, review == nil, let row = rows.first(where: { $0.id == film.id }) else { return }
+        media.stop()
+        focus = row.id
+        let sheet = Review(self, [row.id])
+        sheet.manualOnly = true
+        sheet.manual = row
+        review = sheet
     }
     func reviewSelection(batch: Bool = false) {
         let items = checked

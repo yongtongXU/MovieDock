@@ -7,6 +7,7 @@ struct BatchScrapeView: View {
         let available = Set(vm.batchRows.filter { $0.proposal != nil }.map(\.id))
         let selected = available.subtracting(vm.excluded)
         let waiting = vm.batchRows.filter { $0.query != nil && !$0.finished }.count
+        let pending = vm.batchRows.filter(\.needsReview)
         let retry = vm.batchRows.contains(where: \.retryable)
         let missAV = vm.site == allSites || vm.site == MissAV.name
         VStack(alignment: .leading, spacing: 14) {
@@ -59,32 +60,41 @@ struct BatchScrapeView: View {
                         set: { all in
                             if all { vm.excluded.subtract(available) } else { vm.excluded.formUnion(available) }
                         }
-                    )).toggleStyle(.checkbox).disabled(available.isEmpty || vm.busy)
+                    )).toggleStyle(.checkbox).disabled(available.isEmpty || vm.busy || vm.pendingOnly)
                     Spacer()
                     Text("可应用 \(available.count) 部").foregroundStyle(accent)
-                    Text("待核对 \(vm.ids.count - available.count - waiting - vm.done.count) 部")
-                    Text("已应用 \(vm.done.count) 部")
+                    Toggle("待核对 \(pending.count) 部", isOn: $vm.pendingOnly)
+                        .toggleStyle(.button).help("只看待核对的影片，再点一次显示全部")
+                    Text("已处理 \(vm.batchRows.filter { $0.applied && !$0.needsReview }.count) 部")
                 }.font(.callout).monospacedDigit().padding(.horizontal, 12).frame(height: 36)
                     .background(Color.secondary.opacity(0.075))
                 Divider()
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(vm.batchRows) { item in
+                        ForEach(vm.pendingOnly ? pending : vm.batchRows) { item in
                             BatchLine(item: item, vm: vm)
                             Divider().padding(.leading, 42)
                         }
+                    }
+                }.overlay {
+                    if vm.pendingOnly && pending.isEmpty {
+                        ContentUnavailableView("当前没有待核对的影片", systemImage: "checkmark.circle")
                     }
                 }
             }.background(tile, in: RoundedRectangle(cornerRadius: 10))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.16)))
             HStack {
-                Text(vm.progress.isEmpty ? "不上传影片或本机图片。可点「核对」查看每个站点的结果。" : vm.progress)
+                Text(vm.progress.isEmpty ? "点「手动核对」可直接填写资料，无需联网。" : vm.progress)
                     .foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                 Spacer()
-                Button("应用到预览（\(selected.count)）") { vm.applyBatch() }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(vm.busy || vm.clearing || selected.isEmpty)
+                if vm.pendingOnly {
+                    Button("显示全部") { vm.pendingOnly = false }.controlSize(.large)
+                } else {
+                    Button("应用到预览（\(selected.count)）") { vm.applyBatch() }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(vm.busy || vm.clearing || selected.isEmpty)
+                }
             }
         }
     }
@@ -131,12 +141,13 @@ private struct BatchLine: View {
                     Text(match.candidate.site + (art != nil && art != match.candidate.site ? "  ·  配图 \(art ?? "")" : ""))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text(item.status).foregroundStyle(applied ? Color(nsColor: .systemTeal) :
-                        item.query == nil || item.finished ? .orange : .secondary)
+                    Text(item.status).foregroundStyle(item.needsReview ? Color.orange :
+                        applied ? Color(nsColor: .systemTeal) : .secondary)
                 }
             }.lineLimit(2).frame(width: 230, alignment: .trailing)
                 .help(([item.status] + (vm.messages[item.id] ?? [])).joined(separator: "\n"))
-            Button("核对") { vm.inspect(item) }.disabled(vm.busy || vm.clearing || applied)
+            Button("刮削匹配") { vm.inspect(item) }.disabled(vm.busy || vm.clearing || (applied && !item.needsReview))
+            Button("手动核对") { vm.manual = item.film }.disabled(vm.busy || vm.clearing)
         }.padding(.horizontal, 12).padding(.vertical, 9)
     }
 }

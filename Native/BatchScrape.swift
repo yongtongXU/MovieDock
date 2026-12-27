@@ -82,10 +82,20 @@ struct BatchRow: Identifiable {
     var retryable = false
     var status = "待刮削"
     var proposal: BatchProposal?
+    var needsReview: Bool {
+        if proposal != nil { return false }
+        if query == nil { return !applied || film.attention }
+        return finished || (film.source == "手动核对" && film.attention)
+    }
+    let applied: Bool
 
     init(_ film: Film, site: String, applied: Bool) {
         self.film = film
-        if applied { status = "已应用"; return }
+        self.applied = applied
+        if applied {
+            status = film.attention ? (film.problem.nonEmpty ?? film.summary) : "已应用"
+            return
+        }
         guard film.shelf == .todo, film.canEdit else {
             status = film.ready ? "已成套，需单独换图" : film.fault.nonEmpty ?? "无法编辑"
             return
@@ -93,6 +103,7 @@ struct BatchRow: Identifiable {
         guard film.group != "未识别" else { status = "请核对番号与片商"; return }
         do {
             query = try Search(film.code, film.group, film.studio, false, site)
+            if film.source == "手动核对" && film.attention { status = film.problem.nonEmpty ?? film.summary }
         } catch { status = error.localizedDescription }
     }
 
@@ -127,6 +138,7 @@ extension Review {
         batchRows = ids.compactMap { id in
             guard let film = films[id] else { return nil }
             var item = BatchRow(film, site: site, applied: done.contains(id))
+            if manuallyChecked.contains(id) && !film.attention { item.status = "已核对" }
             if let request = finishedQueries[id] {
                 item.finish(request, hits: results[id] ?? [], pending: pending.contains(id),
                             failed: failedQueries.contains(id), root: store.root)
@@ -177,6 +189,6 @@ extension Review {
         progress = "已将 \(updates.count) 部应用到预览，尚未整理"
         store.message = progress
         rebuildBatch()
-        if done.count == ids.count { store.review = nil }
+        if done.count == ids.count && !batchRows.contains(where: \.needsReview) { store.review = nil }
     }
 }

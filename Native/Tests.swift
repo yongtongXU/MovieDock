@@ -216,6 +216,7 @@ import SwiftUI
     try check(pic.width == 1920 && pic.height == 1080 && pic.hash != row.picture?.hash, "原尺寸截图")
     w.media.stop()
     try await testBatchScrape(pic, try Picture(cover))
+    try testManualReview(pic)
     // A challenge on film #2 must preserve film #1 and all other providers.
     let sample = Array(w.rows.prefix(3))
     let batchReview = Review(w, sample.map(\.id))
@@ -261,6 +262,13 @@ import SwiftUI
                 v.cacheDisplay(in: v.bounds, to: image)
                 try image.representation(using: .png, properties: [:])?.write(to: path.url.file("batch.png"))
             }
+            batchReview.manual = sample[0]
+            try await delay(350)
+            if let v = window.attachedSheet?.contentView, let image = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?.write(to: path.url.file("manual.png"))
+            }
+            batchReview.closeManual()
         }
         w.review = nil
         try await delay(400)
@@ -422,6 +430,70 @@ func archiveTests(_ row: Film, _ root: URL, _ nas: URL) throws {
     try nul.finish()
     nul.close()
     print("resume, cancel, cache, same samples, different files, keep versions, NUL OK")
+}
+
+@MainActor private func testManualReview(_ cover: Picture) throws {
+    let w = Workspace()
+    var film = Film(file: w.root.file("ToDo").file("未识别样片.mp4"), shelf: .todo)
+    film.assess(w.root)
+    var blocked = Film(file: w.root.file("ToDo").file("文件冲突.mp4"), shelf: .todo)
+    blocked.fault = "同目录内有相同番号"
+    blocked.assess(w.root)
+    w.rows = [film, blocked]
+    w.filter = "待核对"
+    w.reviewManually(film)
+    guard let first = w.review else { throw Failure("主界面手动核对入口") }
+    var draft = film
+    draft.code = "SONE-723"
+    draft.studio = "S1"
+    draft.title = "  海上旅行  "
+    draft.actor = "甲、乙"
+    draft.date = "2025-02-29"
+    try check(film.manualPreview(draft, root: w.root).attention, "不应放行无效日期")
+    first.closeManual()
+    try check(w.review == nil && !w.dirty && w.rows[0].code.isEmpty, "取消后草稿泄漏")
+    w.reviewManually(film)
+    draft.date = "2024-02-29"
+    try w.review?.confirmManual(draft)
+    let partial = w.rows[0]
+    try check(partial.problem == "待补原图" && partial.title == "海上旅行" && partial.dirty &&
+        w.visible.count == 2 && w.selection.isEmpty, "保存未完成的手动修改")
+    w.selection = [film.id, blocked.id]
+    w.reviewSelection(batch: true)
+    guard let vm = w.review else { throw Failure("批量手动核对入口") }
+    try check(vm.batchRows.filter(\.needsReview).count == 2, "待核对筛选遗漏")
+    vm.manual = blocked
+    do {
+        try vm.confirmManual(blocked)
+        throw Failure("文件冲突不能手动跳过")
+    } catch let f as Failure where f.text.contains("不可修改") {}
+    vm.manual = partial
+    draft = partial
+    draft.picture = cover
+    draft.manualArt = true
+    try vm.confirmManual(draft)
+    let checked = w.rows[0]
+    try check(vm.batchMode && vm.manual == nil && vm.done == [film.id] &&
+        vm.batchRows.filter(\.needsReview).map(\.id) == [blocked.id] &&
+        w.visible.map(\.id) == [blocked.id] && w.focus == blocked.id && w.selection.count == 2,
+        "手动核对后筛选、焦点或勾选错误")
+    try check(checked.eligible(.organize) && checked.manualArt && checked.labels == ["甲", "乙"] &&
+        !checked.file.exists && !checked.file.nfo.exists, "手动核对不能立即写入文件")
+    var remote = checked
+    remote.manualArt = false
+    remote.website = "https://example.invalid/original"
+    draft.code = "SONE-724"
+    draft.manualArt = false
+    let replacement = remote.manualPreview(draft, root: w.root)
+    try check(replacement.website.isEmpty && replacement.picture == nil, "更改番号后沿用旧站点配图")
+    var warning = checked
+    warning.status = "疑似重复"
+    warning.reason = "请完整核验"
+    var edit = warning
+    edit.actor = "演员甲"
+    try check(warning.manualPreview(edit, root: w.root).attention, "编辑不得解除归档警告")
+    w.review = nil
+    print("Manual review: cancel, partial edits, image choice, filter, fault and NAS protections OK")
 }
 
 @MainActor private func testBatchScrape(_ cover: Picture, _ manual: Picture) async throws {

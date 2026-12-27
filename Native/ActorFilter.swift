@@ -1,8 +1,5 @@
 import SwiftUI
 
-// Use the property wrapper with Command Line Tools builds that lack the SwiftUI macro plugin.
-private typealias LocalState<Value> = SwiftUI.State<Value>
-
 extension Film {
     // Filter-only labels. Do not change the source text used for NFOs or filenames.
     static let missingActor = "未识别演员"

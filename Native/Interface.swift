@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+// Use the property wrapper with Command Line Tools builds that lack the SwiftUI macro plugin.
+typealias LocalState<Value> = SwiftUI.State<Value>
+
 let accent = Color(nsColor: .controlAccentColor)
 let muted = Color.secondary
 let tile = Color(nsColor: .controlBackgroundColor)
@@ -38,6 +41,7 @@ struct FilmLine: View {
     @Binding var checked: Bool
     let active: Bool
     let sort: SortField
+    let reviewManually: () -> Void
     var body: some View {
         HStack(spacing: 12) {
             Toggle("勾选", isOn: $checked).labelsHidden().toggleStyle(.checkbox)
@@ -69,11 +73,14 @@ struct FilmLine: View {
                 Text(clock(r.info.seconds)).monospacedDigit()
                 Text(human(r.size)).font(.caption).foregroundStyle(.secondary)
             }.frame(minWidth: sort.showsDate ? 102 : 64, alignment: .trailing)
-            Text(r.summary).font(.system(size: 11, weight: .medium)).foregroundStyle(
-                r.attention ? Color.orange : r.ready ? Color(nsColor: .systemTeal) : accent
-            ).frame(width: 68, height: 23).background(
-                (r.attention ? Color.orange : r.ready ? Color(nsColor: .systemTeal) : accent).opacity(0.11),
-                in: Capsule())
+            let color = r.attention ? Color.orange : r.ready ? Color(nsColor: .systemTeal) : accent
+            Button(action: reviewManually) {
+                HStack(spacing: 3) {
+                    Text(r.summary)
+                    if r.attention { Image(systemName: "chevron.right").font(.caption2) }
+                }.font(.system(size: 11, weight: .medium)).foregroundStyle(color)
+                    .frame(width: 68, height: 23).background(color.opacity(0.11), in: Capsule())
+            }.buttonStyle(.plain).help("手动核对 · " + (r.problem.nonEmpty ?? r.reason.nonEmpty ?? r.summary))
         }.padding(.horizontal, 11).padding(.vertical, 8).background(
             active ? accent.opacity(0.115) : Color.clear, in: RoundedRectangle(cornerRadius: 9)
         ).contentShape(Rectangle()).help(r.file.path + "\n" + r.addedSource + "  " + r.dateText(.added)
@@ -168,10 +175,12 @@ struct Inventory: View {
                                     get: { w.selection.contains(r.id) },
                                     set: { b in
                                         if b { w.selection.insert(r.id) } else { w.selection.remove(r.id) }
-                                    }), active: r.id == w.focus, sort: w.order.field
+                                    }), active: r.id == w.focus, sort: w.order.field,
+                                reviewManually: { w.reviewManually(r) }
                             )
                             .onTapGesture { w.focus = r.id }.id(r.id)
                             .contextMenu {
+                                Button("手动核对…") { w.reviewManually(r) }
                                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([r.file]) }
                                 Button("复制路径") {
                                     NSPasteboard.general.clearContents()
@@ -231,11 +240,14 @@ struct Editor: View {
     @FocusState private var editingActor: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("详情", selection: $w.section) {
-                Text("影片信息").tag(0)
-                Text("整理预览").tag(1)
-                Text("NFO").tag(2)
-            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Picker("详情", selection: $w.section) {
+                    Text("影片信息").tag(0)
+                    Text("整理预览").tag(1)
+                    Text("NFO").tag(2)
+                }.pickerStyle(.segmented).labelsHidden()
+                Button("手动核对…") { w.reviewManually(r) }
+            }
             if w.section == 0 {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 9) {
                     GridRow {
