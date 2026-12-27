@@ -36,7 +36,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         action(file, "重新扫描", #selector(refresh), "r", self)
         action(file, "在访达中显示", #selector(reveal), "R", self)
         action(file, "查看整理记录", #selector(reports), "l", self)
-        action(file, "查看配图备份", #selector(backups), "B", self)
+        action(file, "查看资料与配图备份", #selector(backups), "B", self)
         action(file, "关闭窗口", #selector(NSWindow.performClose(_:)), "w")
         let edit = section("编辑")
         for (label, sel, key) in [

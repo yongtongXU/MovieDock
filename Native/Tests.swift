@@ -339,6 +339,17 @@ import SwiftUI
     w.section = 2
     try await delay(220)
     try screenshot("complete")
+    try testCompleteReview(file, pic, png)
+    if let path = ProcessInfo.processInfo.environment["MOVIEDOCK_REPORT"] {
+        w.reviewManually(ready)
+        try await delay(400)
+        if let v = window.attachedSheet?.contentView, let image = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: image)
+            try image.representation(using: .png, properties: [:])?.write(to: path.url.file("complete-review.png"))
+        }
+        w.review = nil
+        try await delay(350)
+    }
     let portrait = runDir.file("portrait.mp4")
     _ = try run(
         tool("ffmpeg"),
@@ -430,6 +441,74 @@ func archiveTests(_ row: Film, _ root: URL, _ nas: URL) throws {
     try nul.finish()
     nul.close()
     print("resume, cancel, cache, same samples, different files, keep versions, NUL OK")
+}
+
+private func testCompleteReview(_ video: URL, _ cover: Picture, _ alternate: Picture) throws {
+    let root = runDir.file("fc2-fixture")
+    let id = "FC2-PPV-1234567"
+    let name = id + "-样片-甲"
+    let folder = root.file("Complete").file("FC2").file(name)
+    try folder.folder()
+    let file = folder.file(name + ".mp4")
+    try fm.copyItem(at: video, to: file)
+    let videoStamp = try file.stamp()
+    let images = roles.map { folder.file(name + "-" + $0 + "." + cover.ext) }
+    for image in images { try fm.copyItem(at: cover.url, to: image) }
+    let stamps = try images.map { try $0.stamp() }
+    let raw = """
+        <movie><title>\(id) 样片</title><id>\(id)</id><num>\(id)</num><studio>FC2</studio>
+        <uniqueid type="local">\(id)</uniqueid><actor><name>甲</name><role>主角</role></actor>
+        <custom>保留</custom><thumb aspect="poster">\(name)-poster.\(cover.ext)</thumb>
+        <thumb aspect="thumb">\(name)-thumb.\(cover.ext)</thumb>
+        <fanart><thumb>\(name)-fanart.\(cover.ext)</thumb></fanart></movie>
+        """
+    func read() throws -> Film {
+        guard let film = try scan(root, token: Token(), progress: { _, _ in }).first else {
+            throw Failure("缺少 FC2 样片")
+        }
+        return film
+    }
+    for wrong in ["FC2-PPV-12345678", "FC2-PPV-1234567-other"] {
+        let xml = raw.replacingOccurrences(of: "<id>\(id)", with: "<id>\(wrong)")
+        try Data(xml.utf8).write(to: file.nfo)
+        let rejected = try read()
+        try check(rejected.attention && !rejected.canChange, "近似番号不能自动放行")
+    }
+    let bytes = Data(raw.utf8)
+    try bytes.write(to: file.nfo)
+    let before = try read()
+    try check(before.code == "FC2-1234567" && before.title == "样片" && !before.attention &&
+        before.canEditNFO && !before.canEdit && before.nfoHash == bytes.digest, "FC2-PPV 成套影片误报")
+    var draft = before
+    draft.title = "春 & 夏"
+    draft.actor = "乙、甲"
+    draft.date = "2025-02-29"
+    do {
+        _ = try before.updatePackage(root: root, cover: nil, metadata: draft)
+        throw Failure("无效日期被写入")
+    } catch let error as Failure where error.text.contains("日期") {}
+    draft.date = "2024-02-29"
+    let edited = try before.updatePackage(root: root, cover: nil, metadata: draft)
+    let after = try read()
+    let xml = try file.nfo.bytes().string
+    try check(edited.nfoHash == after.nfoHash && after.title == draft.title && after.actor == draft.actor &&
+        after.date == draft.date && after.canEditNFO && !after.attention && xml.contains("<id>\(id)</id>") &&
+        xml.contains("<custom>保留</custom>") && xml.contains("<role>主角</role>") &&
+        xml.contains("<year>2024</year>"), "成套资料编辑未正确保留 NFO")
+    try check(try file.stamp() == videoStamp && images.map { try $0.stamp() } == stamps &&
+        home.file("配图备份").files().contains { (try? $0.file(file.nfo.lastPathComponent).bytes()) == bytes },
+        "NFO 备份或视频配图保护失败")
+    do {
+        _ = try before.updatePackage(root: root, cover: nil, metadata: draft)
+        throw Failure("旧预览覆盖了已更新的 NFO")
+    } catch let error as Failure where error.text == "NFO 已变更" {}
+    draft = after
+    draft.date = ""
+    _ = try after.updatePackage(root: root, cover: alternate, metadata: draft)
+    let final = try read()
+    try check(try final.date.isEmpty && final.picture?.hash == alternate.hash && final.package().count == 5 &&
+        !final.attention && file.stamp() == videoStamp, "同时更新配图和资料后复查失败")
+    print("Complete FC2-PPV aliases, mismatch rejection, backed-up NFO edits, stale protection and rescan OK")
 }
 
 @MainActor private func testManualReview(_ cover: Picture) throws {

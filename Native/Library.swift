@@ -52,6 +52,7 @@ struct Film: Identifiable {
     var canChange: Bool {
         canEdit || (ready && (fault.isEmpty || repair) && file.parent.lastPathComponent.nfc == file.stem)
     }
+    var canEditNFO: Bool { shelf == .done && ready && canChange && fault.isEmpty && !repair }
     var summary: String { status.isEmpty ? (!problem.isEmpty ? "待核对" : ready ? "已整理" : "待整理") : status }
     var attention: Bool { !problem.isEmpty || ["版本差异", "未完成", "待核对", "疑似重复"].contains(status) }
     func destination(_ root: URL) -> URL {
@@ -308,15 +309,26 @@ struct FolderIndex {
                 if !id.isEmpty && p.stem.hasPrefix(id + "-") && (k.isEmpty || id.hasPrefix(k + "-")) {
                     r.code = id
                 }
-                try check(!r.code.isEmpty && (id.isEmpty || r.code == id), "NFO 番号与文件名不一致")
+                // FC2 filenames are parsed as FC2-123 even when the NFO uses FC2-PPV-123.
+                // Require a full match. A partial number or an extra suffix is not an alias.
+                let fc2Alias = k.hasPrefix("FC2-") && canonical(id) == k
+                try check(!r.code.isEmpty && (id.isEmpty || r.code == id || fc2Alias), "NFO 番号与文件名不一致")
+                if fc2Alias && !field("num").isEmpty {
+                    try check(canonical(field("num")) == k, "NFO 番号与文件名不一致")
+                }
                 if !field("studio").isEmpty {
                     r.studio = field("studio") == "S1 NO.1 STYLE" ? "S1" : field("studio")
                 }
                 let known = identify(r.code).1
                 try check(known.isEmpty || known == r.studio, "NFO 片商与番号不一致")
                 r.title = field("originaltitle").isEmpty ? field("title") : field("originaltitle")
-                if r.title.hasPrefix(r.code + " ") { r.title = String(r.title.dropFirst(r.code.count + 1)) }
-                if r.title == r.code { r.title = "" }
+                for prefix in [id, r.code] where !prefix.isEmpty {
+                    if r.title == prefix { r.title = ""; break }
+                    if r.title.hasPrefix(prefix + " ") {
+                        r.title = String(r.title.dropFirst(prefix.count + 1))
+                        break
+                    }
+                }
                 r.actor = m.elements(forName: "actor").compactMap {
                     $0.elements(forName: "name").first?.stringValue
                 }.joined(separator: "、")

@@ -433,7 +433,7 @@ struct ReviewSheet: View {
                             Text("仅更新封面").tag(2)
                         }.labelsHidden()
                     }.disabled(vm.row.ready)
-                    Text(vm.row.ready ? "已整理影片只允许更换同番号配图，确认后在本机保存。" : "片名与配图可来自不同站点，请核对番号和片商。").font(.caption)
+                    Text(vm.row.ready ? "刮削仅可更换同番号配图。修改已整理影片的文字资料请点「手动核对」。" : "片名与配图可来自不同站点，请核对番号和片商。").font(.caption)
                         .foregroundStyle(.secondary)
                 }.frame(width: 415)
             }

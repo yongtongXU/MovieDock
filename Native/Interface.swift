@@ -278,7 +278,7 @@ struct Editor: View {
                         HStack {
                             TextField("YYYY-MM-DD", text: w.edit(r.id, \.date)).frame(width: 124)
                             Spacer()
-                            Text(r.ready ? "已整理 · 可单独换图" : r.dirty ? "已更新预览" : "修改后自动预览").font(.caption)
+                            Text(r.canEditNFO ? "手动核对可修改资料" : r.ready ? "已整理 · 可单独换图" : r.dirty ? "已更新预览" : "修改后自动预览").font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }

@@ -342,7 +342,7 @@ final class Workspace: ObservableObject {
                 return false
             }
             row = try film.replaceCover(pic, root: root)
-            message = "本机配图已保存   ·   原图可在「文件 → 查看配图备份」中找到"
+            message = "本机配图已保存   ·   原图可在「文件 → 查看资料与配图备份」中找到"
         } else {
             row.picture = pic
             row.manualArt = true

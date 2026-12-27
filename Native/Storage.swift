@@ -120,38 +120,92 @@ extension Film {
     }
 
     func replaceCover(_ art: Picture, root: URL) throws -> Film {
+        try updatePackage(root: root, cover: art)
+    }
+
+    // Work on the existing XML so IDs, artwork references and unrelated tags survive manual edits.
+    private func updateMetadata(_ movie: XMLElement, to next: Film) {
+        func set(_ key: String, _ value: String) {
+            let elements = movie.elements(forName: key)
+            if value.isEmpty { elements.forEach { $0.detach() } }
+            else if elements.isEmpty { movie.addChild(XMLElement(name: key, stringValue: value)) }
+            else { elements.forEach { $0.stringValue = value } }
+        }
+        if title != next.title {
+            let prefix = ["id", "num"].compactMap { movie.elements(forName: $0).first?.stringValue?.trim.nonEmpty }
+                .first ?? code
+            set("title", prefix + " " + next.title)
+            set("originaltitle", next.title)
+            set("sorttitle", prefix + " " + next.title)
+        }
+        if date != next.date {
+            set("premiered", next.date)
+            set("releasedate", next.date)
+            set("year", String(next.date.prefix(4)))
+        }
+        if actor != next.actor {
+            var previous = movie.elements(forName: "actor")
+            previous.forEach { $0.detach() }
+            for (i, name) in next.labels.enumerated() {
+                let entry: XMLElement
+                if let j = previous.firstIndex(where: { $0.elements(forName: "name").first?.stringValue == name }) {
+                    entry = previous.remove(at: j)
+                } else {
+                    entry = XMLElement(name: "actor")
+                    entry.addChild(XMLElement(name: "name", stringValue: name))
+                }
+                if let order = entry.elements(forName: "order").first { order.stringValue = String(i) }
+                else { entry.addChild(XMLElement(name: "order", stringValue: String(i))) }
+                movie.addChild(entry)
+            }
+        }
+    }
+
+    func updatePackage(root: URL, cover: Picture?, metadata: Film? = nil) throws -> Film {
         try locked(root) {
-            try check(ready && canChange, "当前影片无法更换配图")
+            try check(ready && canChange, "当前影片无法修改")
             try verify(root, allowRepair: true)
-            let data = try art.url.bytes()
-            try check(data.digest == art.hash, "新图已变化")
-            if !repair && picture?.hash == art.hash { return self }
+            let art = !repair && picture?.hash == cover?.hash ? nil : cover
+            let data = try art?.url.bytes()
+            try check(data?.digest == art?.hash, "新图已变化")
             let raw = try file.nfo.bytes(3_000_000)
             let xml = try parseXML(raw)
             let m = xml.rootElement()!
+            var r = self
             var updated = false
-            var names = [String: String]()
-            for role in roles {
-                let stem = file.stem + "-" + role
-                let name = stem + "." + art.ext
-                names[name] = art.hash
-                if let node = refs(m).first(where: {
-                    (($0.stringValue ?? "") as NSString).deletingPathExtension.nfc == stem
-                }) {
-                    if node.stringValue != name {
-                        node.stringValue = name
-                        updated = true
-                    }
-                } else {
-                    updated = true
-                    let tag = XMLElement(name: "thumb", stringValue: name)
-                    if role == "fanart" {
-                        let parent = m.elements(forName: "fanart").first ?? XMLElement(name: "fanart")
-                        if parent.parent == nil { m.addChild(parent) }
-                        parent.addChild(tag)
+            if let metadata {
+                try check(canEditNFO && metadata.id == id && metadata.code == code && metadata.studio == studio,
+                          "成套影片不可更改番号或片商")
+                r = manualPreview(metadata, root: root)
+                try check(r.problem.isEmpty, r.problem)
+                updated = metadataDiffers(from: r)
+                if updated { updateMetadata(m, to: r) }
+            }
+            if !updated && art == nil { return self }
+            var names = art == nil ? oldPictures : [:]
+            if let art {
+                for role in roles {
+                    let stem = file.stem + "-" + role
+                    let name = stem + "." + art.ext
+                    names[name] = art.hash
+                    if let node = refs(m).first(where: {
+                        (($0.stringValue ?? "") as NSString).deletingPathExtension.nfc == stem
+                    }) {
+                        if node.stringValue != name {
+                            node.stringValue = name
+                            updated = true
+                        }
                     } else {
-                        tag.addAttribute(XMLNode.attribute(withName: "aspect", stringValue: role) as! XMLNode)
-                        m.addChild(tag)
+                        updated = true
+                        let tag = XMLElement(name: "thumb", stringValue: name)
+                        if role == "fanart" {
+                            let parent = m.elements(forName: "fanart").first ?? XMLElement(name: "fanart")
+                            if parent.parent == nil { m.addChild(parent) }
+                            parent.addChild(tag)
+                        } else {
+                            tag.addAttribute(XMLNode.attribute(withName: "aspect", stringValue: role) as! XMLNode)
+                            m.addChild(tag)
+                        }
                     }
                 }
             }
@@ -163,7 +217,7 @@ extension Film {
             let backup = home.file("配图备份").file(stampTime() + "-" + String(file.stem.prefix(32)))
             try backup.folder()
             let folder = file.parent
-            let old = oldPictures.keys.map { folder.file($0) }
+            let old = art == nil ? [] : oldPictures.keys.map { folder.file($0) }
             for f in old + [file.nfo] {
                 let b = backup.file(f.lastPathComponent)
                 let bytes = try f.bytes()
@@ -176,8 +230,10 @@ extension Film {
             var moved = [URL]()
             var placed = [URL]()
             do {
-                let images = names.keys.map { folder.file($0) }
-                for dest in images { try writeNew(data, stage.file(dest.lastPathComponent)) }
+                let images = art == nil ? [] : names.keys.map { folder.file($0) }
+                if let data {
+                    for dest in images { try writeNew(data, stage.file(dest.lastPathComponent)) }
+                }
                 let nf = updated ? [file.nfo] : []
                 if updated { try writeNew(newXML, stage.file(file.nfo.lastPathComponent)) }
                 try verify(root, allowRepair: true)
@@ -189,15 +245,18 @@ extension Film {
                     try stage.file(f.lastPathComponent).moveNew(to: f)
                     placed.append(f)
                 }
-                var r = self
-                r.oldPictures = names
-                r.picture = art.at(folder.file(file.stem + "-poster." + art.ext))
+                if let art {
+                    r.oldPictures = names
+                    r.picture = art.at(folder.file(file.stem + "-poster." + art.ext))
+                }
                 r.nfoHash = newXML.digest
                 r.fault = ""
                 r.repair = false
-                r.status = ""
-                r.reason = "本机配图已更换，原图已备份"
-                r.existing = ""
+                if !attention || status.isEmpty {
+                    r.status = ""
+                    r.reason = metadata == nil ? "本机配图已更换，原图已备份" : "本机资料已更新，原件已备份"
+                    r.existing = ""
+                }
                 r.assess(root)
                 try r.verify(root)
                 _ = try r.package()
