@@ -78,13 +78,14 @@ final class Review: ObservableObject, Identifiable {
     var hits: [Hit] { results[ids[index]] ?? [] }
     var hit: Hit? { hits.first { $0.id == picked } }
     var choices: [Hit] {
-        hits.filter { $0.art != nil && $0.code == hit?.code && ($0.studio.isEmpty || $0.studio == studio) }
+        guard let hit else { return [] }
+        return hits.filter { $0.art != nil && matchesSearchCode($0.code, hit.code) && ($0.studio.isEmpty || $0.studio == studio) }
     }
     var picture: Picture? { choices.first { $0.id == cover }?.art }
     var canApply: Bool {
         guard let x = hit, !busy, row.canChange else { return false }
         if row.ready || policy == 2 {
-            return x.code == canonical(row.code) && picture != nil && studio == row.studio
+            return matchesSearchCode(x.code, canonical(row.code)) && picture != nil && studio == row.studio
         }
         return !x.title.isEmpty && studios[studio] != nil
     }
@@ -260,7 +261,7 @@ final class Review: ObservableObject, Identifiable {
             if r.ready {
                 guard let pic = picture, try store.artwork(r, pic) else { return }
             } else {
-                let diff = !r.code.isEmpty && canonical(r.code) != h.code
+                let diff = !r.code.isEmpty && !matchesSearchCode(canonical(r.code), h.code)
                 if diff {
                     try check(policy == 1, "更改番号时请选择采用所选资料")
                     if !notice("番号不同", r.code + " → " + h.code, action: "确认更改", cancel: "取消") { return }
@@ -268,7 +269,7 @@ final class Review: ObservableObject, Identifiable {
                 if policy != 2 {
                     let known = identify(h.code).1
                     try check(known.isEmpty || known == studio, "片商与番号不符")
-                    r.code = h.code
+                    if diff || FC2Code(r.code) == nil { r.code = h.code }
                     r.studio = studio
                     r.website = h.link
                     if policy == 1 || r.title.isEmpty { r.title = h.title }

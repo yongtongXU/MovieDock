@@ -149,6 +149,7 @@ final class Workspace: ObservableObject {
     var dirty: Bool { rows.contains { $0.dirty } }
     var visible: [Film] {
         let search = query.trim
+        let fc2 = FC2Code(search.precomposedStringWithCompatibilityMapping)
         let studio = studioFilter
         let cast = castMatches
         return orderedIndices.lazy.map { self.rows[$0] }.filter { r in
@@ -161,6 +162,7 @@ final class Workspace: ObservableObject {
             case "已归档": if !["已归档", "重复跳过"].contains(r.status) { return false }
             default: break
             }
+            if let fc2, let code = FC2Code(r.code) { return code.number == fc2.number }
             return search.isEmpty
                 || [r.code, r.title, r.actor, r.studio, r.file.lastPathComponent].joined(separator: " ")
                     .localizedCaseInsensitiveContains(search)

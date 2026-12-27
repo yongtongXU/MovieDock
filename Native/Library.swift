@@ -67,6 +67,7 @@ struct Film: Identifiable {
         }
     }
     mutating func assess(_ root: URL) {
+        if let fc2 = FC2Code(code) { code = fc2.code }
         target = ""
         base = ""
         problem = fault
@@ -309,12 +310,12 @@ struct FolderIndex {
                 if !id.isEmpty && p.stem.hasPrefix(id + "-") && (k.isEmpty || id.hasPrefix(k + "-")) {
                     r.code = id
                 }
-                // FC2 filenames are parsed as FC2-123 even when the NFO uses FC2-PPV-123.
-                // Require a full match. A partial number or an extra suffix is not an alias.
-                let fc2Alias = k.hasPrefix("FC2-") && canonical(id) == k
-                try check(!r.code.isEmpty && (id.isEmpty || r.code == id || fc2Alias), "NFO 番号与文件名不一致")
-                if fc2Alias && !field("num").isEmpty {
-                    try check(canonical(field("num")) == k, "NFO 番号与文件名不一致")
+                if let fc2 = FC2Code(k) {
+                    for value in [id, field("num")] where !value.isEmpty {
+                        try check(FC2Code(value)?.code == fc2.code, "NFO 番号与文件名不一致")
+                    }
+                } else {
+                    try check(!r.code.isEmpty && (id.isEmpty || r.code == id), "NFO 番号与文件名不一致")
                 }
                 if !field("studio").isEmpty {
                     r.studio = field("studio") == "S1 NO.1 STYLE" ? "S1" : field("studio")

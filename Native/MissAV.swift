@@ -17,7 +17,6 @@ enum MissAV {
     }
     static let blocked = "需要登录或验证，请点「验证并继续」"
     static func slug(_ key: String, _ studio: String) -> String {
-        if key.hasPrefix("FC2-") { return "fc2-ppv-" + key.dropFirst(4) }
         if key.has(#"^\d{6}_\d{3}$"#), family[studio] != nil { return studio.lowercased() + "-" + key }
         if key.has(#"^\d{6}-\d{3}$"#) { return "caribbeancom-" + key }
         if key.has(#"^n\d+$"#) { return "tokyo-hot-" + key }
@@ -61,7 +60,7 @@ enum MissAV {
                 !path.has(#"(?i)(?:/logo|placeholder|no_preview|/social\.|preview|screenshot|sample_video|/thumbs?/|/avatar)"#),
                 !result.contains(url) else { continue }
             let identifiers = path.split(separator: "/").dropLast().map { key(String($0)) }.filter { !$0.isEmpty }
-            if !identifiers.isEmpty && !identifiers.contains(code) { continue }
+            if !identifiers.isEmpty && !identifiers.contains(where: { matchesSearchCode($0, code) }) { continue }
             result.append(url)
         }
         return result
@@ -98,13 +97,14 @@ extension Search {
             if remainder.has(#"(?i)^[a-z0-9]|^-\d+(?:\D|$)"#) { return nil }
         }
         let code = explicit.isEmpty ? titleCode : explicit
-        guard !code.isEmpty, (key.isEmpty || key == code), (titleCode.isEmpty || titleCode == code),
-              (slug.isEmpty || slug == code), (!slug.isEmpty || !explicit.isEmpty),
+        guard !code.isEmpty, (key.isEmpty || matchesSearchCode(key, code)),
+              (titleCode.isEmpty || matchesSearchCode(titleCode, code)),
+              (slug.isEmpty || matchesSearchCode(slug, code)), (!slug.isEmpty || !explicit.isEmpty),
               [group,"未识别"].contains(region(code)), (group == "FC2") == code.hasPrefix("FC2-")
         else { return nil }
         if let canonicalLink = MissAV.cleanLink(html.meta("og:url")), let target = URL(string: canonicalLink) {
             let other = MissAV.key(target.lastPathComponent)
-            if !other.isEmpty && other != code { return nil }
+            if !other.isEmpty && !matchesSearchCode(other, code) { return nil }
         }
         let brand = identify(code).1
         let fromPath = identify(page.lastPathComponent).1
@@ -143,7 +143,7 @@ extension Search {
         }
         let release = text.first(#"(?i)(?:发行日期|發行日期|发行日|發行日|配信開始日|発売日|配信日|Release\s*Date)\s*[:：]?\s*(\d{4}[-/年]\d{1,2}[-/月]\d{1,2})"#)
         let date = release.isEmpty ? (video["datePublished"] as? String ?? "").dateValue : release.dateValue
-        return Hit(site: MissAV.name, code: code, studio: matchedStudio, title: title, link: link,
+        return Hit(site: MissAV.name, code: key.isEmpty ? code : key, studio: matchedStudio, title: title, link: link,
                    actor: actors.prefix(15).joined(separator: "、"), date: date,
                    images: MissAV.artwork(html, video, link, code))
     }
@@ -157,11 +157,14 @@ extension Search {
         }
         var previous = Set<String>()
         if !key.isEmpty && !(key.contains("_") && studio.isEmpty) {
-            do {
-                let doc = try get(missDirect)
-                if let hit = try missDetail(doc, url: missDirect) { return [hit] }
-            } catch let e as Failure where e.text == "未收录" {}
-            previous.insert(missDirect)
+            for code in lookupCodes {
+                let url = MissAV.base + MissAV.slug(code, studio)
+                previous.insert(url)
+                do {
+                    let doc = try get(url)
+                    if let hit = try missDetail(doc, url: url) { return [hit] }
+                } catch let e as Failure where e.text == "未收录" {}
+            }
         }
         let page = try get(missSearch)
         var hits = [Hit]()
@@ -169,11 +172,11 @@ extension Search {
             guard let link = MissAV.cleanLink(tag[1].attr("href").joinedTo(missSearch)),
                   let url = URL(string: link), !previous.contains(link) else { continue }
             let code = MissAV.key(url.lastPathComponent)
-            guard !code.isEmpty && (key.isEmpty || code == key) else { continue }
+            guard !code.isEmpty && (key.isEmpty || matchesSearchCode(code, key)) else { continue }
             if key.isEmpty && !(tag[2].htmlText + tag[1].attr("title")).titleKey.contains(query.titleKey) { continue }
             previous.insert(link)
             do {
-                if let hit = try missDetail(get(link), url: link), hit.code == code { hits.append(hit) }
+                if let hit = try missDetail(get(link), url: link), matchesSearchCode(hit.code, code) { hits.append(hit) }
             } catch let e as Failure where e.text == "未收录" {}
             if hits.count >= 4 || previous.count >= 6 { break }
         }

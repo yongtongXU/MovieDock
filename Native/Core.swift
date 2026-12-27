@@ -231,8 +231,35 @@ final class Cache {
     }
 }
 let cache = Cache(home.file("checksums-v1.sqlite3"))
+
+struct FC2Code {
+    let number: String
+    let hasPPV: Bool
+    let length: Int
+    var code: String { (hasPPV ? "FC2-PPV-" : "FC2-") + number }
+    var alternative: String { (hasPPV ? "FC2-" : "FC2-PPV-") + number }
+
+    init?(_ text: String, prefix: Bool = false) {
+        guard text.prefix(3).uppercased() == "FC2",
+            let m = text.matches(#"(?i)^FC2[ _.-]*(?:(PPV)[ _.-]*)?([0-9]{2,9})(?![0-9])"#).first,
+            prefix || m[0].count == text.count
+        else { return nil }
+        length = m[0].count
+        hasPPV = !m[1].isEmpty
+        number = m[2]
+    }
+}
+
+// Only search results can use the other spelling. Stored identifiers keep their PPV marker.
+func matchesSearchCode(_ a: String, _ b: String) -> Bool {
+    if a == b { return !a.isEmpty }
+    guard let left = FC2Code(a), let right = FC2Code(b) else { return false }
+    return left.number == right.number
+}
+
 func identify(_ text: String) -> (String, String, Int) {
     let s = text.precomposedStringWithCompatibilityMapping.trim
+    if let fc2 = FC2Code(s, prefix: true) { return (fc2.code, "FC2", fc2.length) }
     if let a = s.matches(
         #"(?i)^(?:(1pondo|caribbeancom|paco(?:pacomama)?|muramura|10musume)[ _.-]*)?(\d{6})([ _-])(\d{3})(?!\d)"#
     ).first {
@@ -247,7 +274,7 @@ func identify(_ text: String) -> (String, String, Int) {
     if let a = s.matches(#"(?i)^(?:tokyo[- ]hot[ _-]*)?(n\d{4,5})(?!\d)"#).first {
         return (a[1].lowercased(), "Tokyo-Hot", a[0].count)
     }
-    guard let a = s.matches(#"(?i)^(FC2|HEYZO|91CM|[a-z]{2,9})[ _-]*(?:PPV[ _-]*)?(\d{2,9})(?!\d)"#).first
+    guard let a = s.matches(#"(?i)^(HEYZO|91CM|[a-z]{2,9})[ _-]*(\d{2,9})(?!\d)"#).first
     else { return ("", "", 0) }
     let p = a[1].uppercased()
     var k = p + "-" + (p == "HEYZO" ? String(repeating: "0", count: max(0, 4 - a[2].count)) : "") + a[2]

@@ -38,3 +38,16 @@ class IndexTests(unittest.TestCase):
         catalog = receiver.Catalog([(self.root/"HEYZO-1001-/HEYZO-1789/video.mp4",234)])
         with patch.object(receiver, "videos",catalog,create=True):
             self.assertEqual(receiver.compare(dict(code="HEYZO-1001",target="other",size=456))["status"],"new")
+
+    def test_fc2_search_aliases_keep_numeric_boundaries(self):
+        for code in ("FC2-123456", "FC2-PPV-123456", "fc2ppv123456"):
+            for path in ("FC2-123456/a.mp4", "FC2-PPV-123456/a.mp4", "fc2ppv123456.mp4",
+                         "FC2123456/a.mp4", "FC2/123456/a.mp4", "fc2_ppv_123456.mp4"):
+                catalog = receiver.Catalog([(self.root / path, 100)])
+                with patch.object(receiver, "videos", catalog, create=True):
+                    result = receiver.compare(dict(code=code, target="other", size=2000))
+                    self.assertEqual(result["status"], "conflict", (code, path))
+            others = ["FC2-PPV-1234567/a.mp4", "FC2-9123456/a.mp4", "SONE-123456.mp4"]
+            catalog = receiver.Catalog([(self.root / path, 100) for path in others])
+            with patch.object(receiver, "videos", catalog, create=True):
+                self.assertEqual(receiver.compare(dict(code=code, target="other", size=2000))["status"], "new")

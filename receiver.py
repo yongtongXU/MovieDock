@@ -155,6 +155,9 @@ class Catalog:
         if not num.isdecimal() or (parts[0] != "FC2" and len(parts)>1 and parts[-2][-1:].isdigit()):
             return iter(self.entries)
         indices = set(self.by_number.get(num.lstrip("0"), ()))
+        if parts[0] == "FC2":
+            # In compact FC212345, the numeric index includes the 2 from the prefix.
+            indices.update(self.by_number.get("2" + num, ()))
         for n in range(size-1, size+2):
             indices.update(self.by_size.get(n, ()))
         return (self.entries[i] for i in sorted(indices))
@@ -166,8 +169,10 @@ def compare(job):
     code = job["code"]
     parts = re.split("[-_]", code)
     pat = r"(?<![a-z0-9])" + r"[ _.-]*".join(map(re.escape, parts)) + r"(?![0-9])"
-    if parts[0] == "FC2":
-        pat = r"(?<!\d)" + re.escape(parts[-1]) + r"(?!\d)"
+    fc2 = re.fullmatch(r"FC2[ _.-]*(?:PPV[ _.-]*)?([0-9]{2,9})", code, re.I)
+    if fc2:
+        parts = ["FC2", fc2[1]]
+        pat = r"(?<![a-z0-9])fc2[ _./-]*(?:ppv[ _./-]*)?" + fc2[1] + r"(?!\d)"
     if parts[0] == "HEYZO":
         pat = r"heyzo[_. -]*0*" + str(int(parts[-1])) + r"(?!\d)"
     pattern = re.compile(pat, re.I)

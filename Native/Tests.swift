@@ -93,7 +93,7 @@ import SwiftUI
     let file = runDir.file("demo.mp4")
     let cover = runDir.file("test.jpg")
     try check(
-        identify("FC2-PPV-1234567").0 == "FC2-1234567" && identify("MD-0080-2 片名").0 == "MD-0080-2"
+        identify("FC2-PPV-1234567").0 == "FC2-PPV-1234567" && identify("MD-0080-2 片名").0 == "MD-0080-2"
             && identify("1Pondo 010520 955").0 == "010520_955", "番号识别")
     try check(
         parseHit("MD-0080-2 Film", "MD-0080", "国产", "") == nil
@@ -102,10 +102,12 @@ import SwiftUI
         !allowed("https://img.jvid.com@localhost/file", true) && !allowed("file:///tmp/fake", false)
             && allowed("https://img.jvid.com/ok", true), "站点边界")
     let query = try Search("FC2-PPV-123456", "FC2", "FC2", false, allSites)
-    let hits = try query.lookup("FC2", t) { _, _, _ in
-        Data("<title>FC2-PPV-123456 测试片 | 本机</title>販売日 2022/03/04".utf8)
+    let hits = try query.lookup("FC2", t) { link, _, _ in
+        try check(link == "https://adult.contents.fc2.com/article/123456/", "FC2 官方地址只使用数字")
+        return Data("<title>FC2-PPV-123456 测试片 | 本机</title>販売日 2022/03/04".utf8)
     }
-    try check(hits.first?.title == "测试片" && hits.first?.date == "2022-03-04", "FC2 解析")
+    try check(hits.first?.code == "FC2-PPV-123456" && hits.first?.title == "测试片" &&
+        hits.first?.date == "2022-03-04", "FC2 解析")
     try check(try Search("010520_955", "日本", "", false, allSites).providers.count == 5, "片商候选")
     let markers = try Search("MD-0080-2", "国产", "麻豆传媒", false, allSites)
     let seven = try markers.lookup("7mmtv", t) { u, _, _ in
@@ -144,8 +146,9 @@ import SwiftUI
         abs(system.seconds - 13) < 0.1 && !nasReady, "系统媒体探测或配置隔离失败")
     print("System-only H.264 probe and private configuration isolation OK")
     try await testMissAV(cover)
+    try testFC2Variants(file, cover)
     for i in 0..<30 {
-        let k = ["FC2-45678", "IPZZ-310", "HEYZO-0341", "MD-0080-2", "SONE-332", "Caribbeancom 071522-002"][
+        let k = ["FC2-PPV-1234567", "IPZZ-310", "HEYZO-0341", "MD-0080-2", "SONE-332", "Caribbeancom 071522-002"][
             i % 6]
         let code = i < 6 ? k : "FC2-\(850000+i)"
         let title = ["海边假日", "初春的旅行", "城市印象", "深夜电影", "光与影", "周末假期"][i % 6]
@@ -186,7 +189,7 @@ import SwiftUI
     try await delay(300)
     try screenshot("sort-date")
     w.sort(ListOrder(.code))
-    guard let row = w.rows.first(where: { $0.code == "FC2-45678" }) else { throw Failure("未识别 FC2") }
+    guard let row = w.rows.first(where: { $0.code == "FC2-PPV-1234567" }) else { throw Failure("未识别 FC2") }
     w.focus = row.id
     try await delay(400)
     try screenshot("inventory")
@@ -443,6 +446,80 @@ func archiveTests(_ row: Film, _ root: URL, _ nas: URL) throws {
     print("resume, cancel, cache, same samples, different files, keep versions, NUL OK")
 }
 
+@MainActor private func testFC2Variants(_ video: URL, _ cover: URL) throws {
+    let root = runDir.file("fc2-variants")
+    let todo = root.file("ToDo")
+    try todo.folder()
+    let long = "FC2-PPV-0123456", short = "FC2-0123456"
+    for spelling in [long, "fc2ppv0123456", "FC2_PPV_0123456", "FC2 ppv 0123456"] {
+        try check(canonical(spelling) == long, "FC2-PPV 格式化丢失标记或前导零")
+    }
+    try check(canonical(short) == short && matchesSearchCode(short, long) &&
+        !matchesSearchCode(long, short + "7") && !matchesSearchCode(long, "FC2-123456"),
+        "FC2 查询数字边界")
+    for (code, alternative) in [(long, short), (short, long)] {
+        let q = try Search(code, "FC2", "FC2", false, allSites)
+        try check(q.query == code && q.key == code && q.lookupCodes == [code, alternative],
+                  "查找顺序应保留输入的 FC2 番号")
+        for site in ["JavMenu", MissAV.name] {
+            var visited = [String]()
+            let hits = try q.lookup(site, Token()) { address, image, _ in
+                guard let slug = URL(string: address)?.lastPathComponent, !image else {
+                    throw Failure("FC2 查询地址错误")
+                }
+                visited.append(slug.uppercased())
+                if visited.count == 1 { throw Failure("未收录") }
+                return Data("""
+                    <h1 class="display-5">\(alternative) 旅行日记</h1>
+                    <div>番号：\(code)</div>
+                    """.utf8)
+            }
+            try check(visited == [code, alternative] && hits.first?.code == code && hits.first?.title == "旅行日记",
+                      "\(site) FC2 别名查询错误")
+        }
+        let source = code == long ? "fc2ppv0123456" : short
+        try fm.copyItem(at: video, to: todo.file(source + " 旅行日记.mp4"))
+        try fm.copyItem(at: cover, to: todo.file(code + ".jpg"))
+    }
+    let w = Workspace()
+    w.root = root
+    w.rows = try scan(root, token: Token()) { _, _ in }
+    try check(Set(w.rows.map(\.code)) == [long, short] && w.rows.allSatisfy { !$0.attention },
+              "PPV 与非 PPV 的文件或配图被合并")
+    for term in [long, short, "fc2ppv0123456"] {
+        w.query = term
+        try check(w.visible.count == 2, "片库别名搜索失败")
+    }
+    for film in w.rows {
+        let code = film.code
+        let other = code == long ? short : long
+        let hit = Hit(site: MissAV.name, code: other, studio: "FC2", title: "旅行日记", link: "", actor: "甲")
+        let query = try Search(code, "FC2", "FC2", false, allSites)
+        let proposal = try BatchProposal.make(film, hits: [hit], query: query, root: root)
+        try check(proposal?.preview.code == code, "批量刮削改写了 FC2 番号")
+        let review = Review(w, [film.id])
+        review.results[film.id] = [hit]
+        review.select(hit)
+        review.apply()
+        guard let updated = w.rows.first(where: { $0.id == film.id }) else { throw Failure("未找到影片") }
+        try check(updated.code == code && updated.actor == "甲" && updated.target == "FC2/" + code,
+                  "单片刮削或归档路径改写了 FC2 番号")
+        let ready = try updated.organized(root)
+        let xml = try parseXML(ready.file.nfo.bytes()).rootElement()!
+        try check(["id", "num", "uniqueid"].allSatisfy { xml.elements(forName: $0).first?.stringValue == code }
+            && xml.elements(forName: "title").first?.stringValue == code + " 旅行日记"
+            && xml.elements(forName: "sorttitle").first?.stringValue == code + " 旅行日记",
+            "FC2 写入 NFO 时番号变化")
+        let paths = try ready.package()
+        try check(ready.file.parent.lastPathComponent.hasPrefix(code + "-") &&
+            paths.allSatisfy { $0.lastPathComponent.hasPrefix(code + "-") }, "FC2 整理后命名错误")
+    }
+    let rows = try scan(root, token: Token()) { _, _ in }
+    try check(Set(rows.map(\.code)) == [long, short] && rows.allSatisfy { $0.ready && !$0.attention },
+              "重扫合并了两种 FC2 番号")
+    print("FC2-PPV identity: parsing, provider fallback, library search, batch, filenames, NFO and rescan OK")
+}
+
 private func testCompleteReview(_ video: URL, _ cover: Picture, _ alternate: Picture) throws {
     let root = runDir.file("fc2-fixture")
     let id = "FC2-PPV-1234567"
@@ -468,7 +545,7 @@ private func testCompleteReview(_ video: URL, _ cover: Picture, _ alternate: Pic
         }
         return film
     }
-    for wrong in ["FC2-PPV-12345678", "FC2-PPV-1234567-other"] {
+    for wrong in ["FC2-1234567", "FC2-PPV-12345678", "FC2-PPV-1234567-other"] {
         let xml = raw.replacingOccurrences(of: "<id>\(id)", with: "<id>\(wrong)")
         try Data(xml.utf8).write(to: file.nfo)
         let rejected = try read()
@@ -477,7 +554,7 @@ private func testCompleteReview(_ video: URL, _ cover: Picture, _ alternate: Pic
     let bytes = Data(raw.utf8)
     try bytes.write(to: file.nfo)
     let before = try read()
-    try check(before.code == "FC2-1234567" && before.title == "样片" && !before.attention &&
+    try check(before.code == id && before.title == "样片" && !before.attention &&
         before.canEditNFO && !before.canEdit && before.nfoHash == bytes.digest, "FC2-PPV 成套影片误报")
     var draft = before
     draft.title = "春 & 夏"
@@ -508,7 +585,7 @@ private func testCompleteReview(_ video: URL, _ cover: Picture, _ alternate: Pic
     let final = try read()
     try check(try final.date.isEmpty && final.picture?.hash == alternate.hash && final.package().count == 5 &&
         !final.attention && file.stamp() == videoStamp, "同时更新配图和资料后复查失败")
-    print("Complete FC2-PPV aliases, mismatch rejection, backed-up NFO edits, stale protection and rescan OK")
+    print("Complete FC2-PPV identity, mismatch rejection, backed-up NFO edits, stale protection and rescan OK")
 }
 
 @MainActor private func testManualReview(_ cover: Picture) throws {

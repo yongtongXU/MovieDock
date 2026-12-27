@@ -101,10 +101,10 @@ func parseHit(_ input: String, _ key: String, _ group: String, _ query: String) 
     let text = input.htmlText
     if key.isEmpty && (query.titleKey.isEmpty || !text.titleKey.contains(query.titleKey)) { return nil }
     for m in text.matches(
-        #"(?i)(?<![a-z0-9])(?:\d{6}[-_]\d{3}|n\d{4,5}|(?:91cm|fc2(?:[-_ ]*ppv)?|[a-z]{2,9})[-_ ]?\d{2,9}(?:-\d{1,2})?)(?![0-9a-z])"#
+        #"(?i)(?<![a-z0-9])(?:\d{6}[-_]\d{3}|n\d{4,5}|(?:91cm|fc2(?:[-_. ]*ppv)?|[a-z]{2,9})[-_. ]?\d{2,9}(?:-\d{1,2})?)(?![0-9a-z])"#
     ) {
         let k = canonical(m[0])
-        if k.isEmpty || (!key.isEmpty && k != key) || ![group, "未识别"].contains(region(k)) { continue }
+        if k.isEmpty || (!key.isEmpty && !matchesSearchCode(k, key)) || ![group, "未识别"].contains(region(k)) { continue }
         let parts = text.components(separatedBy: m[0])
         let set = CharacterSet(charactersIn: " -_#】》〕)]）:：|【《〔([（")
         var title = parts.dropFirst().joined(separator: m[0]).trimmingCharacters(in: set)
@@ -115,6 +115,10 @@ func parseHit(_ input: String, _ key: String, _ group: String, _ query: String) 
 }
 struct Search {
     let query: String, key: String, studio: String, group: String, providers: [String]
+    var lookupCodes: [String] {
+        guard let fc2 = FC2Code(key) else { return [key] }
+        return [key, fc2.alternative]
+    }
     init(_ text: String, _ group: String, _ brand: String, _ keyword: Bool, _ site: String) throws {
         let k = keyword ? "" : canonical(text)
         if keyword {
@@ -193,31 +197,32 @@ struct Search {
             let u = "https://pics.dmm.co.jp/mono/movie/adult/" + slug + "/" + slug + "pl.jpg"
             return [hit(u, "", [u])]
         case "FC2":
-            let u = "https://adult.contents.fc2.com/article/" + String(k.dropFirst(4)) + "/"
+            guard let fc2 = FC2Code(k) else { return [] }
+            let u = "https://adult.contents.fc2.com/article/" + fc2.number + "/"
             let s = try page(u)
-            let prefix = "FC2-PPV-" + String(k.dropFirst(4)) + " "
             let title = s.first("(?is)<title[^>]*>(.*?)</title>").htmlText.components(separatedBy: " | ")[0]
-            guard title.hasPrefix(prefix) else { return [] }
-            return [hit(u, String(title.dropFirst(prefix.count)), [s.meta()], "", s.after("販売日", 500))]
+            guard let prefix = FC2Code(title, prefix: true), prefix.number == fc2.number,
+                  title.dropFirst(prefix.length).first == " " else { return [] }
+            return [hit(u, String(title.dropFirst(prefix.length + 1)), [s.meta()], "", s.after("販売日", 500))]
         case "JavMenu":
-            let u = "https://www.javmenu.com/zh/" + k.replacingOccurrences(of: "FC2-", with: "FC2-PPV-")
-            let s = try page(u)
-            let area = s.after("<h1 class=\"display-5\">", 10000)
-            let plain = area.htmlText
-            let id = plain.first(#"番号[:：]\s*([^:：]{1,45}?)(?=\s+(?:发|更|时|类|女|制|导演|系列)|$)"#).replace(
-                #"\s+"#, "")
-            guard canonical(id) == k else { return [] }
-            let t = s.heading.replace(#"\s*免费AV在线看\s*$"#, "")
-            let actor =
-                group == "国产"
-                ? ""
-                : names(
+            for code in lookupCodes {
+                try token.test()
+                let u = "https://www.javmenu.com/zh/" + code
+                let s: String
+                do { s = try page(u) }
+                catch let error as Failure where group == "FC2" && error.text == "未收录" { continue }
+                let area = s.after("<h1 class=\"display-5\">", 10000)
+                let plain = area.htmlText
+                let id = plain.first(#"番号[:：]\s*([^:：]{1,45}?)(?=\s+(?:发|更|时|类|女|制|导演|系列)|$)"#)
+                    .replace(#"\s+"#, "")
+                guard matchesSearchCode(canonical(id), k) else { continue }
+                let t = s.heading.replace(#"\s*免费AV在线看\s*$"#, "")
+                let actor = group == "国产" ? "" : names(
                     #"(?is)<a [^>]*?/actor/[^>]*>(.*?)</a>"#, area.components(separatedBy: "</section>")[0])
-            return [
-                hit(
-                    u, parseHit(t, k, group, k)?.1 ?? t, [s.meta()], actor,
-                    group == "日本" ? plain.first(#"发[佈布]于[:：]\s*(\d+-\d+-\d+)"#) : "")
-            ]
+                return [hit(u, parseHit(t, k, group, k)?.1 ?? t, [s.meta()], actor,
+                    group == "日本" ? plain.first(#"发[佈布]于[:：]\s*(\d+-\d+-\d+)"#) : "")]
+            }
+            return []
         case "JAV Database":
             let u = "https://www.javdatabase.com/movies/" + k.lowercased() + "/"
             let s = try page(u)

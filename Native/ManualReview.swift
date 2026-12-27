@@ -17,7 +17,7 @@ extension Film {
             if next.title.isEmpty && !title.isEmpty { next.problem = "请填写片名" }
             return next
         }
-        next.code = draft.code.trim
+        next.code = FC2Code(draft.code.trim)?.code ?? draft.code.trim
         next.studio = draft.studio
         next.picture = draft.picture
         next.manualArt = draft.manualArt

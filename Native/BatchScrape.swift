@@ -19,9 +19,9 @@ struct BatchProposal {
     let fields: [String]
 
     static func make(_ film: Film, hits: [Hit], query: Search, root: URL) throws -> BatchProposal? {
-        guard film.shelf == .todo, film.canEdit, !query.key.isEmpty, query.key == canonical(film.code),
+        guard film.shelf == .todo, film.canEdit, matchesSearchCode(query.key, canonical(film.code)),
               query.group == film.group else { throw Failure("请逐部核对") }
-        let exact = hits.filter { $0.code == query.key && query.providers.contains($0.site) }
+        let exact = hits.filter { matchesSearchCode($0.code, query.key) && query.providers.contains($0.site) }
         try check(!exact.isEmpty, "番号不匹配")
         let brands = Set(([film.studio, query.studio] + exact.map(\.studio)).filter { !$0.isEmpty })
         try check(brands.count <= 1, "片商冲突")
@@ -108,7 +108,7 @@ struct BatchRow: Identifiable {
     }
 
     mutating func finish(_ request: Search, hits: [Hit], pending: Bool, failed: Bool = false, root: URL) {
-        guard let query, request.key == query.key, request.group == query.group,
+        guard let query, matchesSearchCode(request.key, query.key), request.group == query.group,
               request.providers == query.providers else { return }
         finished = true
         proposal = nil
