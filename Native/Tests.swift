@@ -215,9 +215,11 @@ import SwiftUI
     guard let pic = captured else { throw Failure("空截图") }
     try check(pic.width == 1920 && pic.height == 1080 && pic.hash != row.picture?.hash, "原尺寸截图")
     w.media.stop()
+    try await testBatchScrape(pic, try Picture(cover))
     // A challenge on film #2 must preserve film #1 and all other providers.
     let sample = Array(w.rows.prefix(3))
     let batchReview = Review(w, sample.map(\.id))
+    batchReview.showBatch()
     let jobs = try sample.map { ($0.id, try Search($0.code, $0.group, $0.studio, false, allSites)) }
     let firstKey = jobs[0].1.key, blockedKey = jobs[1].1.key
     batchReview.runQueries(jobs) { query, site, _ in
@@ -231,9 +233,9 @@ import SwiftUI
     try check(batchReview.pendingMissAV.map { $0.0 } == Array(sample.dropFirst().map(\.id)), "MissAV 待验证队列")
     let idsBefore = batchReview.results.mapValues { $0.map(\.id) }
     try check(sample.map { idsBefore[$0.id]?.count } == [2, 1, 1], "MissAV 暂停时保留其他站点")
+    try check(batchReview.batchRows.allSatisfy { $0.finished && $0.proposal == nil }, "没有新增资料不应改动预览")
     if let path = ProcessInfo.processInfo.environment["MOVIEDOCK_REPORT"] {
-        batchReview.site = MissAV.name
-        batchReview.load(1)
+        batchReview.inspect(batchReview.batchRows[1])
         w.review = batchReview
         try await delay(400)
         if let v = window.attachedSheet?.contentView, let image = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
@@ -241,16 +243,25 @@ import SwiftUI
             try image.representation(using: .png, properties: [:])?.write(to: path.url.file("resume.png"))
         }
     }
+    batchReview.showBatch()
     batchReview.resumeMissAV { query, site, _ in
         try check(query.key != firstKey && site == MissAV.name, "不重复请求")
-        return [Hit(site: site, code: query.key, studio: query.studio, title: "继续", link: "")]
+        return [Hit(site: site, code: query.key, studio: query.studio, title: "继续", link: "", date: "2023-01-02")]
     }
     try await wait("MissAV 继续") { !batchReview.busy }
     try check(batchReview.pendingMissAV.isEmpty && sample.allSatisfy {
         guard let before = idsBefore[$0.id], let after = batchReview.results[$0.id] else { return false }
         return after.count == 2 && after.map(\.id).starts(with: before)
     }, "MissAV 续查覆盖已有结果")
+    try check(batchReview.batchRows.compactMap(\.proposal).count == 2, "续查后批量建议未更新")
     if w.review === batchReview {
+        if let path = ProcessInfo.processInfo.environment["MOVIEDOCK_REPORT"] {
+            try await delay(350)
+            if let v = window.attachedSheet?.contentView, let image = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?.write(to: path.url.file("batch.png"))
+            }
+        }
         w.review = nil
         try await delay(400)
     }
@@ -411,6 +422,94 @@ func archiveTests(_ row: Film, _ root: URL, _ nas: URL) throws {
     try nul.finish()
     nul.close()
     print("resume, cancel, cache, same samples, different files, keep versions, NUL OK")
+}
+
+@MainActor private func testBatchScrape(_ cover: Picture, _ manual: Picture) async throws {
+    let store = Workspace()
+    func film(_ code: String) -> Film {
+        Film(file: store.root.file("ToDo").file(code + ".mp4"), shelf: .todo, code: code, studio: identify(code).1)
+    }
+    let first = film("SONE-201"), second = film("SONE-202"), third = film("SONE-203")
+    var edited = second
+    edited.title = "本机片名"
+    edited.actor = "unknown"
+    edited.picture = manual
+    edited.manualArt = true
+    edited.website = "https://example.invalid/original"
+    let hidden = film("FC2-12345"), unchecked = film("SONE-204"), failed = film("SONE-205")
+    var locked = film("SONE-206")
+    locked.ready = true
+    var fault = film("SONE-207")
+    fault.fault = "同目录内有相同番号"
+    store.rows = [first, edited, third, hidden, unchecked, failed, locked, fault]
+    store.chooseStudios(["S1"])
+    store.selection = Set(store.rows.map(\.id)).subtracting([unchecked.id])
+    store.site = allSites
+    store.focus = first.id
+    store.reviewSelection(batch: true)
+    guard let vm = store.review else { throw Failure("未创建批量刮削窗口") }
+    try check(vm.batchMode && vm.batchRows.count == 6 &&
+        Set(vm.batchRows.filter { $0.query != nil }.map(\.id)) == [first.id, second.id, third.id, failed.id],
+        "批量刮削范围或成套影片保护错误")
+    let lookup: Review.Lookup = { query, site, _ in
+        if query.key == failed.code { throw Failure("模拟站点失败") }
+        if site == "DMM 封面" {
+            return [Hit(site: site, code: query.key, studio: query.studio, title: "", link: "", art: cover)]
+        }
+        guard site == "S1" || site == MissAV.name else { return [] }
+        let rich = site == "S1"
+        return [Hit(site: site, code: query.key, studio: query.studio,
+                    title: rich ? "候选片名" : "备选片名", link: "https://s1s1s1.com/",
+                    actor: rich ? "演员甲" : "", date: "2022-12-22")]
+    }
+    func waitFor(_ predicate: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(8)
+        while !predicate() {
+            try check(Date() < deadline, "批量刮削超时")
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+    vm.searchBatch(using: lookup)
+    vm.applyBatch()
+    try await waitFor { vm.batchRows[0].finished }
+    vm.stop()
+    try check(!store.dirty && vm.batchRows.compactMap(\.proposal).count == 1, "停止后不应采用未完成的资料")
+    let saved = vm.batchRows[0].proposal?.candidate.id
+    vm.searchBatch(using: lookup)
+    try await waitFor { !vm.busy }
+    try check(saved == vm.batchRows[0].proposal?.candidate.id && vm.batchRows.compactMap(\.proposal).count == 3
+        && vm.batchRows.filter(\.retryable).map(\.id) == [failed.id], "完成项重复查询或失败隔离错误")
+    vm.inspect(vm.batchRows[0])
+    try check(!vm.batchMode && vm.hit?.site == "S1" && vm.picture == cover, "逐部核对与批量建议不符")
+    vm.site = "S1"
+    vm.showBatch()
+    try check(vm.site == allSites && vm.batchRows.compactMap(\.proposal).count == 3,
+              "单部切换站点影响整批候选")
+    vm.excluded.insert(third.id)
+    vm.applyBatch()
+    try check(vm.done == [first.id, second.id] && store.rows.filter(\.dirty).count == 2, "批量应用越界")
+    let a = store.rows[0], b = store.rows[1]
+    try check(a.title == "候选片名" && a.actor == "演员甲" && a.date == "2022-12-22" && a.picture == cover
+        && a.problem.isEmpty && !a.file.exists && !a.file.nfo.exists && !a.destination(store.root).exists,
+        "批量匹配或预览隔离错误")
+    try check(b.title == edited.title && b.website == edited.website && b.picture == manual && b.manualArt
+        && b.actor == "演员甲" && b.date == a.date, "覆盖了人工资料或配图")
+    vm.searchBatch(retry: true) { query, site, _ in
+        guard site == "S1" else { return [] }
+        return [Hit(site: site, code: query.key, studio: query.studio, title: "补查", link: "")]
+    }
+    try await waitFor { !vm.busy }
+    try check(vm.batchRows.first { $0.id == failed.id }?.proposal?.preview.title == "补查" &&
+        vm.batchRows.first { $0.id == third.id }?.proposal?.preview.title == "候选片名", "重试影响其他结果")
+    for h in [Hit(site: "S1", code: "SONE-2011", studio: "S1", title: "近似番号", link: "", art: cover),
+              Hit(site: "S1", code: first.code, studio: "IPX", title: "片商冲突", link: "", art: cover)] {
+        var item = BatchRow(first, site: allSites, applied: false)
+        guard let query = item.query else { throw Failure("模拟查询创建失败") }
+        item.finish(query, hits: [h], pending: false, root: store.root)
+        try check(item.proposal == nil, "批量刮削错误采用了冲突候选")
+    }
+    store.review = nil
+    print("Batch scraping: filters, cancellation, retry, matching, manual edits and preview isolation OK")
 }
 
 // Opt-in integration test. The only Keychain account is random and removed on exit.

@@ -17,6 +17,13 @@ final class Review: ObservableObject, Identifiable {
     @Published var done = Set<UUID>()
     @Published var site: String
     @Published var progress = ""
+    @Published var batchMode = false
+    @Published var batchRows = [BatchRow]()
+    @Published var excluded = Set<UUID>()
+    @Published var currentQuery: UUID?
+    var backToBatch = false
+    var finishedQueries = [UUID: Search]()
+    var failedQueries = Set<UUID>()
     @Published var browser: MissAVBrowser?
     typealias Request = (UUID, Search)
     @Published var pendingMissAV = [Request]()
@@ -99,6 +106,7 @@ final class Review: ObservableObject, Identifiable {
     }
     func search(_ batch: Bool) {
         guard !busy, !clearing else { return }
+        if batch && row.shelf == .todo { showBatch(); return }
         var jobs = [(UUID, Search)]()
         for key in batch ? ids : [row.id] {
             guard let f = store.rows.first(where: { $0.id == key }),
@@ -135,24 +143,29 @@ final class Review: ObservableObject, Identifiable {
         let jobs = pendingMissAV.filter { id, _ in
             !done.contains(id) && store.rows.contains { $0.id == id && $0.canChange }
         }
-        pendingMissAV = []
+        pendingMissAV = jobs
         guard !jobs.isEmpty else { progress = "没有待继续的查询"; return }
         runQueries(jobs, resume: true, using: lookup)
     }
     func runQueries(_ requests: [Request], resume: Bool = false, using lookup: @escaping Lookup = Review.lookup) {
+        guard !busy, !requests.isEmpty else { return }
         let t = Token()
         token = t
         busy = true
         let active = Set(requests.map { $0.0 })
-        pendingMissAV.removeAll { active.contains($0.0) }
+        if !resume { pendingMissAV.removeAll { active.contains($0.0) } }
         for (id, _) in requests {
             if resume {
                 messages[id, default: []].removeAll { $0.hasPrefix(MissAV.name + " ") }
             } else {
+                finishedQueries[id] = nil
+                failedQueries.remove(id)
                 results[id] = []
                 messages[id] = []
             }
         }
+        if batchMode && !resume { rebuildBatch() }
+        let positions = Dictionary(uniqueKeysWithValues: batchRows.enumerated().map { ($1.id, $0) })
         if !resume && active.contains(row.id) { select(nil) }
         let blocked = Token(), limited = Token()
         DispatchQueue.global(qos: .utility).async {
@@ -160,7 +173,9 @@ final class Review: ObservableObject, Identifiable {
                 if t.stopped { return }
                 let (id, query) = pair
                 DispatchQueue.main.async {
-                    if !t.stopped { self.progress = "正在查询 \(n+1) / \(requests.count)" }
+                    guard !t.stopped else { return }
+                    self.currentQuery = id
+                    self.progress = "正在查询 \(n+1) / \(requests.count)   ·   \(query.query)"
                 }
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 4
@@ -169,7 +184,7 @@ final class Review: ObservableObject, Identifiable {
                     if name == MissAV.name && (blocked.stopped || limited.stopped) {
                         DispatchQueue.main.async {
                             guard !t.stopped else { return }
-                            if blocked.stopped { self.pendingMissAV.append(pair) }
+                            if limited.stopped { self.failedQueries.insert(id) }
                             let reason = blocked.stopped ? MissAV.blocked : MissAV.limited
                             self.messages[id, default: []].append("MissAV " + reason)
                         }
@@ -192,8 +207,8 @@ final class Review: ObservableObject, Identifiable {
                                 if id == self.row.id && self.picked == nil { self.select(hits.first) }
                             case .failure(let e):
                                 status = e.localizedDescription
-                                if name == MissAV.name && status == MissAV.blocked {
-                                    self.pendingMissAV.append(pair)
+                                if status != "未收录" && status != MissAV.blocked {
+                                    self.failedQueries.insert(id)
                                 }
                             }
                             self.messages[id, default: []].append(name + " " + status)
@@ -201,6 +216,19 @@ final class Review: ObservableObject, Identifiable {
                     }
                 }
                 queue.waitUntilAllOperationsAreFinished()
+                // Enqueue completion after all provider callbacks. Cancelled rows stay out of the batch.
+                let needsVerification = providers.contains(MissAV.name) && blocked.stopped
+                DispatchQueue.main.async {
+                    guard !t.stopped else { return }
+                    if needsVerification && !resume { self.pendingMissAV.append(pair) }
+                    if !needsVerification && resume { self.pendingMissAV.removeAll { $0.0 == id } }
+                    self.finishedQueries[id] = query
+                    self.currentQuery = nil
+                    if self.batchMode, let i = positions[id] {
+                        self.batchRows[i].finish(query, hits: self.results[id] ?? [], pending: needsVerification,
+                                                 failed: self.failedQueries.contains(id), root: self.store.root)
+                    }
+                }
                 if n + 1 < requests.count && !((blocked.stopped || limited.stopped) && providers == [MissAV.name]) {
                     Thread.sleep(forTimeInterval: 0.75)
                 }
@@ -217,6 +245,7 @@ final class Review: ObservableObject, Identifiable {
     }
     func stop() {
         token.cancel()
+        currentQuery = nil
         busy = false
         progress = "搜索已停止"
     }
@@ -251,19 +280,15 @@ final class Review: ObservableObject, Identifiable {
                 } else if diff && !r.manualArt {
                     r.picture = nil
                 }
-                r.dirty = true
-                r.source = h.site
-                r.status = ""
-                r.reason = ""
-                r.existing = ""
-                r.assess(store.root)
+                r.markScraped(h.site, root: store.root)
                 store.replace(r)
                 store.message = "已应用到预览，尚未整理"
             }
             pendingMissAV.removeAll { $0.0 == r.id }
             done.insert(r.id)
             store.focus = r.id
-            if index + 1 < ids.count { load(index + 1) } else { store.review = nil }
+            if backToBatch { showBatch() }
+            else if index + 1 < ids.count { load(index + 1) } else { store.review = nil }
         } catch { warn(error.localizedDescription) }
     }
 }
@@ -271,8 +296,24 @@ final class Review: ObservableObject, Identifiable {
 struct ReviewSheet: View {
     @ObservedObject var vm: Review
     var body: some View {
+        VStack(spacing: 0) {
+            if vm.batchMode { BatchScrapeView(vm: vm) }
+            else { single }
+        }.padding(20).frame(minWidth: 980, idealWidth: 1060, minHeight: 615, idealHeight: 670)
+        .background(canvas)
+        .sheet(item: $vm.browser) { session in MissAVSheet(session: session) }
+        .onDisappear {
+            vm.stop()
+            vm.store.sync()
+        }
+    }
+    private var single: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
+                if vm.backToBatch {
+                    Button { vm.showBatch() } label: { Label("返回批量刮削", systemImage: "chevron.left") }
+                        .disabled(vm.busy || vm.clearing)
+                }
                 Label("刮削匹配", systemImage: "rectangle.stack.badge.magnifyingglass").font(.title2.bold())
                 Spacer()
                 Text("\(vm.index+1) / \(vm.ids.count)").foregroundStyle(.secondary).monospacedDigit()
@@ -304,11 +345,14 @@ struct ReviewSheet: View {
                 Picker("网站", selection: $vm.site) { ForEach(sites, id: \.self) { Text($0) } }.frame(
                     width: 200
                 ).onChange(of: vm.site) { _, s in
+                    guard !vm.backToBatch else { return }
                     vm.store.site = s
                     vm.store.remember()
                 }
                 Button("搜索候选") { vm.search(false) }.buttonStyle(.borderedProminent)
-                if vm.ids.count > 1 { Button("批量搜索") { vm.search(true) } }
+                if vm.ids.count > 1 && !vm.backToBatch {
+                    Button(vm.row.shelf == .todo ? "批量刮削" : "批量搜索") { vm.search(true) }
+                }
             }.disabled(vm.busy || vm.clearing)
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading) {
@@ -405,11 +449,6 @@ struct ReviewSheet: View {
                     .borderedProminent
                 ).controlSize(.large)
             }
-        }.padding(20).frame(minWidth: 980, idealWidth: 1060, minHeight: 615, idealHeight: 670)
-        .sheet(item: $vm.browser) { session in MissAVSheet(session: session) }
-        .onDisappear {
-            vm.stop()
-            vm.store.sync()
         }
     }
 }

@@ -354,13 +354,15 @@ final class Workspace: ObservableObject {
         sync()
         return true
     }
-    func reviewSelection() {
-        guard !busy, !checked.isEmpty else { return }
-        media.stop()
+    func reviewSelection(batch: Bool = false) {
         let items = checked
+        guard !busy, review == nil, !items.isEmpty, !batch || shelf == .todo else { return }
+        media.stop()
         let ids =
             items.filter { $0.id == focus }.map { $0.id } + items.filter { $0.id != focus }.map { $0.id }
-        review = Review(self, ids)
+        let sheet = Review(self, ids)
+        if batch { sheet.showBatch() }
+        review = sheet
     }
     func request(_ job: Job) {
         guard !busy else { return }

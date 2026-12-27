@@ -149,6 +149,13 @@ struct Inventory: View {
                 } label: {
                     Label("刮削匹配", systemImage: "magnifyingglass.circle")
                 }.disabled(chosen.isEmpty)
+                if w.shelf == .todo {
+                    Button {
+                        w.reviewSelection(batch: true)
+                    } label: {
+                        Label("批量刮削", systemImage: "rectangle.stack.badge.plus")
+                    }.disabled(chosen.isEmpty).help("按番号查询当前勾选的 \(chosen.count) 部影片，批量补齐预览")
+                }
             }
             SortHeader(w: w)
             ScrollViewReader { reader in
